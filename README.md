@@ -119,6 +119,32 @@ A replayable evaluation harness runs a fixed set of tickets against each version
 | Integration | GitHub API, GitHub Actions |
 | Evaluation | Custom replayable harness |
 
+## Project structure
+
+```text
+src/airlock/
+├── contracts/   Data types shared by both planes
+├── control/     Control plane: runs on the host, holds credentials
+└── worker/      Execution plane: runs inside the sandbox container
+docker/          Sandbox image definitions
+evals/           Evaluation harness and tickets
+tests/           Unit and integration tests
+```
+
+A [unit test](tests/unit/test_plane_boundary.py) fails if either plane imports the other.
+
+## Development
+
+Requires Python 3.12 or later.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate    # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
+pytest
+ruff check .
+```
+
 ## Roadmap
 
 - [x] Architecture and security boundaries
