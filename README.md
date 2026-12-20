@@ -1,14 +1,16 @@
 # Airlock
 
-**A headless software factory that turns backlog tickets into tested, reviewed pull requests, with every AI agent confined to a disposable sandbox.**
+**A headless software factory that turns backlog tickets into tested, reviewed pull requests, using AI agents confined to disposable sandboxes.**
 
 ![Status](https://img.shields.io/badge/status-design%20phase-orange)
 ![Sandbox](https://img.shields.io/badge/sandbox-Docker-2496ED?logo=docker&logoColor=white)
 ![Delivery](https://img.shields.io/badge/delivery-GitHub%20PRs-181717?logo=github&logoColor=white)
 
-Coding agents are useful but unpredictable. They can claim tests pass when they don't, follow instructions hidden in an issue, or retry forever. Airlock treats the model as an **untrusted worker**: it can propose a patch, but ordinary deterministic code decides what runs, what it can reach, and what becomes a pull request.
+[System design](#system-design) · [Workflow](#workflow) · [Security model](#security-model) · [Design decisions](#design-decisions) · [Evaluation](#observability-and-evaluation) · [Roadmap](#roadmap)
 
-> **Status:** the architecture is defined and implementation is starting. This README describes the target design; the [roadmap](#roadmap) shows what is built.
+Coding agents are capable but unpredictable. They can report passing tests that never passed, follow instructions hidden in an issue, or retry without end. Airlock treats the model as an **untrusted worker**. Agents write and review patches, while deterministic code controls what runs, what each agent can reach, and when it has to stop.
+
+> **Status:** the architecture is defined and implementation is starting. This README describes the target design, and the [roadmap](#roadmap) tracks what has been built.
 
 ## System design
 
@@ -54,55 +56,68 @@ flowchart TB
     style execution fill:transparent,stroke:#ea580c
 ```
 
-Dotted arrows are retries, which the orchestrator counts and cuts off at the limit.
+The boundary between the two planes is the core of the design. The control plane holds credentials and never executes repository code. The execution plane runs repository code and never holds long-lived credentials.
 
-The boundary between the two planes is the core of the design. The side that holds credentials never executes repository code, and the side that executes repository code never holds long-lived credentials.
+Dotted arrows are retries. The orchestrator counts them and stops the run at the limit.
 
-## How a ticket becomes a pull request
+## Workflow
 
 1. **Claim.** A worker locks the ticket so no other worker can pick it up.
-2. **Isolate.** The orchestrator starts a fresh container with its own git worktree, resource limits and a scoped token.
+2. **Isolate.** The orchestrator starts a fresh container with its own git worktree, resource limits and scoped token.
 3. **Code.** The Coder agent reads the issue and the repo's rules, then writes a patch.
-4. **Verify.** Tests and lint run in the sandbox. The exit code decides the result, not the agent's own account of it.
+4. **Verify.** Tests and lint run in the sandbox. The exit code decides the result, not the agent's account of it.
 5. **Review.** A separate Reviewer agent audits the raw diff against the acceptance criteria and security rules.
 6. **Deliver.** The control plane opens the pull request. A human makes the merge decision.
 7. **Clean up.** The container, worktree and lock are released, even if the run crashed.
 
-A failed check or review sends the ticket back to the Coder, up to a fixed limit of 2–3 attempts. After that, Airlock opens a draft PR with the failure logs so a person can take over.
+A failed check or review sends the ticket back to the Coder, with a fixed budget of 2–3 retries. Once that is spent, Airlock opens a draft PR with the failure logs so a person can take over.
 
-## Key design decisions
+## Security model
 
-| Decision | Risk it addresses |
+Issue text, repository code and model output are all treated as untrusted input.
+
+| Control | Purpose |
 | --- | --- |
-| **Separate control and execution planes** | Malicious code or a prompt injection in an issue reaching long-lived credentials |
-| **One disposable container per ticket** | Runs interfering with each other or leaving state behind |
-| **Network allowlist and CPU, memory and time limits** | Data exfiltration and runaway processes |
-| **Reviewer shares no conversation with the Coder** | The Reviewer inheriting the Coder's assumptions and approving its mistakes |
-| **Deterministic checks before any AI review** | Paying for, and trusting, a model where a script gives a definite answer |
-| **Bounded retries with escalation** | Unlimited token spend on a ticket the agent can't solve |
-| **Cleanup in `finally` blocks** | Crashed runs leaking containers or leaving tickets locked |
+| **Ephemeral containers** | Each ticket gets an isolated filesystem that is destroyed after the run |
+| **Network egress allowlist** | Restricts where code in the sandbox can send data |
+| **Scoped tokens injected at runtime** | Limits what a leaked token can do, and keeps secrets out of container images |
+| **Read-only mounts** | Prevents a run from modifying shared assets |
+| **CPU, memory and time limits** | Contains runaway processes |
+| **Human merge decision** | Airlock opens pull requests but never merges them |
+
+## Design decisions
+
+| Decision | Reasoning |
+| --- | --- |
+| **Deterministic checks run before AI review** | If a script can give a definite answer, a model shouldn't be paid or trusted to guess it |
+| **The Reviewer shares no conversation with the Coder** | A reviewer that inherits the Coder's reasoning is more likely to approve its mistakes |
+| **Retries are bounded, then escalated** | A ticket the agent can't solve should reach a person, not consume tokens indefinitely |
+| **Each ticket is claimed exclusively** | Parallel workers must not duplicate work or open competing pull requests |
+| **Cleanup runs in `finally` blocks** | A failed run must not leak containers or leave its ticket locked |
 
 ## Observability and evaluation
 
-Every run will emit one structured record:
+Every run emits one structured record:
 
 | Field | What it answers |
 | --- | --- |
 | `ticket_id` | Which ticket was this? |
 | `sandbox_startup_ms` | How much latency does isolation add? |
-| `tokens_in`, `tokens_out` | What did the run cost? |
+| `tokens_in`, `tokens_out` | How much model usage did the run consume? |
 | `retry_count` | How hard was it to get a passing patch? |
 | `test_exit_code` | Did the checks actually pass? |
 | `final_status` | Was it delivered or escalated? |
 
-A replayable evaluation harness will run a fixed set of tickets against each version of the system. The headline metric is **pass@1**, the share of tickets solved on the first attempt. Held-out tests the agent never sees will help catch patches that only satisfy the visible suite.
+A replayable evaluation harness runs a fixed set of tickets against each version of the system, so changes can be compared on the same work. The headline metric is **pass@1**: the share of tickets resolved on the first attempt, without retries.
 
 ## Tech stack
 
-- **Agents:** Claude Agent SDK
-- **Isolation:** Docker and git worktrees
-- **Integration:** GitHub API and GitHub Actions
-- **Evaluation:** custom replayable harness
+| Area | Technology |
+| --- | --- |
+| Agents | Claude Agent SDK |
+| Isolation | Docker, git worktrees |
+| Integration | GitHub API, GitHub Actions |
+| Evaluation | Custom replayable harness |
 
 ## Roadmap
 
