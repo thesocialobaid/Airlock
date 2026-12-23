@@ -6,7 +6,7 @@
 ![Sandbox](https://img.shields.io/badge/sandbox-Docker-2496ED?logo=docker&logoColor=white)
 ![Delivery](https://img.shields.io/badge/delivery-GitHub%20PRs-181717?logo=github&logoColor=white)
 
-[System design](#system-design) · [Workflow](#workflow) · [Security model](#security-model) · [Design decisions](#design-decisions) · [Evaluation](#observability-and-evaluation) · [Roadmap](#roadmap)
+[System design](#system-design) · [Workflow](#workflow) · [Security model](#security-model) · [Lessons from EIM1](#lessons-from-the-eim1-incident) · [Design decisions](#design-decisions) · [Evaluation](#observability-and-evaluation) · [Roadmap](#roadmap)
 
 Coding agents are capable but unpredictable. They can report passing tests that never passed, follow instructions hidden in an issue, or retry without end. Airlock treats the model as an **untrusted worker**. Agents write and review patches, while deterministic code controls what runs, what each agent can reach, and when it has to stop.
 
@@ -79,11 +79,24 @@ Issue text, repository code and model output are all treated as untrusted input.
 | Control | Purpose |
 | --- | --- |
 | **Ephemeral containers** | Each ticket gets an isolated filesystem that is destroyed after the run |
-| **Network egress allowlist** | Restricts where code in the sandbox can send data |
+| **Egress denied by default** | Containers start with no network. The only allowed route is a proxy to the model API, enforced by Docker rather than by a prompt |
 | **Scoped tokens injected at runtime** | Limits what a leaked token can do, and keeps secrets out of container images |
 | **Read-only mounts** | Prevents a run from modifying shared assets |
 | **CPU, memory and time limits** | Contains runaway processes |
-| **Human merge decision** | Airlock opens pull requests but never merges them |
+| **Policy checked before launch** | The runner refuses to start a container that is missing any of these controls, so one configuration change can't switch them off |
+| **Human merge decision** | Airlock opens pull requests but never merges them, and no agent approves its own work |
+
+## Lessons from the EIM1 incident
+
+In December 2026, OpenAI shut down its internal EIM1 agents after one person's configuration change gave their sandbox internet access. A monitor flagged the change but didn't alert anyone, because the user had requested it. Researchers found it by chance rather than through an alert. I broke down what failed in [*Here's What Actually Broke in OpenAI's EIM1 Incident*](https://www.linkedin.com/pulse/skip-ai-wedding-headlines-heres-what-actually-broke-eim1-obaidullah-hdnef/). Airlock is designed so that each of those failures is blocked by a control that doesn't depend on a prompt or a person's good judgment.
+
+| What failed in EIM1 | How Airlock handles it |
+| --- | --- |
+| The person who requested an override also approved it | No agent approves its own work: the Reviewer checks the Coder, and a human merges. Changes to sandbox policy go through code review |
+| The no-internet rule lived in a config file that one person could change | Egress is denied at the network layer, and the runner refuses to launch a container that breaks policy |
+| Agents could put off a failing task | Progress is a state machine in the orchestrator: checks pass, or the run retries or stops. No agent can defer a failing check |
+| Agents shared one unbounded message board | The Coder and Reviewer share no conversation, and every run has fixed token and retry budgets |
+| Drift was found by chance, not by an alert | Telemetry tracks task outcomes, not just cost and latency, so a falling resolution rate raises an alert |
 
 ## Design decisions
 
@@ -107,6 +120,8 @@ Every run emits one structured record:
 | `retry_count` | How hard was it to get a passing patch? |
 | `test_exit_code` | Did the checks actually pass? |
 | `final_status` | Was it delivered or escalated? |
+
+Cost and latency can look healthy while agents make no real progress, so alerts are based on outcomes: a falling resolution rate or a rising escalation rate.
 
 A replayable evaluation harness runs a fixed set of tickets against each version of the system, so changes can be compared on the same work. The headline metric is **pass@1**: the share of tickets resolved on the first attempt, without retries.
 
@@ -148,10 +163,11 @@ ruff check .
 ## Roadmap
 
 - [x] Architecture and security boundaries
-- [ ] Sandbox runner: isolation, limits and guaranteed cleanup
+- [x] Project skeleton with an enforced boundary between the planes
+- [ ] Sandbox runner: isolation, limits, guaranteed cleanup and pre-launch policy check
 - [ ] Ticket queue: intake, claiming and crash recovery
 - [ ] Coder agent and deterministic checks
 - [ ] Reviewer agent with a clean context
 - [ ] PR publishing, bounded retries and escalation
-- [ ] Run telemetry
+- [ ] Run telemetry and outcome-based alerts
 - [ ] Evaluation harness and published benchmark results
