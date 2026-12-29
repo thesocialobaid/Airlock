@@ -38,6 +38,8 @@ flowchart TD
 
 The Coder receives the text as GitHub displays it, so HTML comments and invisible characters are left out. Formatting such as code fences is lost too.
 
+Check a repository with `python -m airlock.control.intake owner/name`. It reads GitHub through the `gh` command and prints which issues were queued or held.
+
 ## When a worker crashes
 
 The ticket keeps its last saved state. Once the lease lapses, another worker claims it and continues from that state in a new sandbox. A crash uses up an attempt, and after three attempts any unfinished ticket moves to `NEEDS_ESCALATION`, whichever state it was in.

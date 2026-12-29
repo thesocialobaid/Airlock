@@ -5,12 +5,15 @@ person, and will miss a well-disguised attack. The sandbox, not this module, is 
 makes a fooled Coder harmless.
 """
 
+import argparse
 import json
+import os
 import re
 import subprocess
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Protocol
 
 from airlock.control._process import run
@@ -175,3 +178,26 @@ def _parse(node: dict) -> Issue:
             person = actor["login"] if actor and actor["__typename"] == "User" else None
             labels[event["label"]["name"]] = Label(person, event["createdAt"])
     return Issue(node["number"], node["title"], node["bodyText"], changed_at, labels)
+
+
+def main(arguments: list[str] | None = None) -> None:
+    """Check a repository once: python -m airlock.control.intake owner/name"""
+    # Outside the project, because a synced folder can lock or corrupt the database.
+    default_db = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local/share"), "airlock")
+    parser = argparse.ArgumentParser(description="Queue a repository's approved issues.")
+    parser.add_argument("repo", help="owner/name")
+    parser.add_argument("--db", type=Path, default=default_db / "airlock.db")
+    options = parser.parse_args(arguments)
+
+    options.db.parent.mkdir(parents=True, exist_ok=True)
+    result = intake(TicketStore(options.db), GitHubIssues(options.repo))
+    for number in result.queued:
+        print(f"#{number} queued")
+    for number, reason in result.held.items():
+        print(f"#{number} held: {reason}")
+    if not result.queued and not result.held:
+        print(f"Nothing new with the {APPROVED} label")
+
+
+if __name__ == "__main__":
+    main()

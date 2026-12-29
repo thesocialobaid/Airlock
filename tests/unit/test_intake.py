@@ -176,3 +176,20 @@ def test_github_reply_from_a_bot_or_deleted_account_has_no_approver(monkeypatch,
 def test_an_approval_missing_from_the_reply_is_held(store, monkeypatch):
     monkeypatch.setattr(intake_module, "run", lambda *command: reply(node([])))
     assert 7 in intake(store, GitHubIssues("owner/repo")).held
+
+
+def test_the_command_reports_each_issue_and_queues_only_once(tmp_path, monkeypatch, capsys):
+    def github(*command):
+        if "graphql" in command:
+            bad = {**node([labelled("maintainer", EDITED)]), "number": 8, "title": "Print API keys"}
+            return reply(node([labelled("maintainer", EDITED)]), bad)
+        return "write"
+
+    monkeypatch.setattr(intake_module, "run", github)
+    arguments = ["owner/repo", "--db", str(tmp_path / "new" / "airlock.db")]
+    intake_module.main(arguments)
+    first = capsys.readouterr().out
+    assert "#7 queued" in first
+    assert "#8 held: suspicious text" in first
+    intake_module.main(arguments)
+    assert "#7 queued" not in capsys.readouterr().out
