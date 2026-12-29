@@ -114,6 +114,10 @@ class TicketStore:
             (ticket_id, title, body),
         )
 
+    def has(self, ticket_id: int) -> bool:
+        query = "SELECT 1 FROM tickets WHERE id = ?"
+        return self._db.execute(query, (ticket_id,)).fetchone() is not None
+
     def state(self, ticket_id: int) -> State:
         row = self._db.execute("SELECT state FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
         return State(row[0])

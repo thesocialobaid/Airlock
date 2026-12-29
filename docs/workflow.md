@@ -4,7 +4,11 @@ Each box is a state stored in the ticket database, and each arrow is a step that
 
 ```mermaid
 flowchart TD
-    intake["Ticket intake<br/>from GitHub issues"]:::todo -->|"number, title, body"| ready
+    issue(["GitHub issue"]) --> trusted{"Approved by a maintainer,<br/>unchanged since?"}:::built
+    trusted -->|"no"| person["Held for a person"]:::built
+    trusted -->|"yes"| checker{"Text looks safe?"}:::built
+    checker -->|"no"| person
+    checker -->|"yes, or override added"| ready
     ready["READY<br/>waiting for a worker"]:::built
 
     ready -->|"claim: attempt + 1, lease starts"| coder["Coder writes a patch<br/>in the sandbox"]:::todo
@@ -25,6 +29,16 @@ flowchart TD
     classDef todo fill:#f1f5f9,stroke:#64748b,color:#0f172a,stroke-dasharray:4 3
     classDef done fill:#dcfce7,stroke:#16a34a,color:#0f172a
 ```
+
+## Approving an issue
+
+1. Read the issue, then add the `airlock-approved` label. It counts only if you have write access.
+2. If the issue is edited afterwards, the approval no longer counts. Read it again, then remove and re-add the label.
+3. If the checker raises a false alarm, add `airlock-override` as well.
+
+The Coder receives the text as GitHub displays it, so HTML comments and invisible characters are left out. Formatting such as code fences is lost too.
+
+Check a repository with `python -m airlock.control.intake owner/name`. It reads GitHub through the `gh` command and prints which issues were queued or held.
 
 ## When a worker crashes
 
