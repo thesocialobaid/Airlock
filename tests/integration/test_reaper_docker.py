@@ -19,7 +19,7 @@ def docker(*args):
 def test_running_container_of_a_dead_run_is_removed(tmp_path):
     instance, other = f"test-{uuid.uuid4().hex}", f"test-{uuid.uuid4().hex}"
     store = TicketStore(tmp_path / "airlock.db")
-    store.add(1)
+    store.add(1, "Title", "Body")
     live = store.claim().run_id
     sandboxes = DockerSandboxes(instance)
 

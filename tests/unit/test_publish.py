@@ -3,62 +3,10 @@
 import subprocess
 
 import pytest
+from conftest import git, patch
 
 from airlock.control.publish import ControlRepo, publish
 from airlock.control.tickets import LeaseLost, State, Work
-
-
-def git(cwd, *args):
-    done = subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)  # noqa: S603, S607
-    return done.stdout.strip()
-
-
-def patch(text):
-    return (
-        "diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n"
-        f"@@ -0,0 +1 @@\n+{text}\n"
-    ).encode()
-
-
-class FakePullRequests:
-    def __init__(self):
-        self.created = []
-        self.lose_next_reply = False
-
-    def find(self, branch):
-        return next((url for b, url in self.created if b == branch), None)
-
-    def create(self, branch, title, body):
-        url = f"https://example.test/pr/{len(self.created) + 1}"
-        self.created.append((branch, url))
-        if self.lose_next_reply:
-            self.lose_next_reply = False
-            raise TimeoutError("no response from GitHub")
-        return url
-
-
-@pytest.fixture
-def prs():
-    return FakePullRequests()
-
-
-@pytest.fixture
-def remote(tmp_path):
-    path = tmp_path / "remote.git"
-    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(path))
-    return path
-
-
-@pytest.fixture
-def repo(tmp_path, remote):
-    seed = tmp_path / "seed"
-    git(tmp_path, "init", "-q", "-b", "main", str(seed))
-    (seed / "README").write_text("hi\n")
-    git(seed, "add", ".")
-    git(seed, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "init")
-    git(seed, "push", "-q", str(remote), "main")
-    git(tmp_path, "clone", "-q", "--bare", str(remote), "control.git")
-    return ControlRepo(tmp_path / "control.git", str(remote))
 
 
 def approve(store, repo, claim, text):
@@ -73,7 +21,7 @@ def send(store, repo, prs, claim):
 
 
 def test_publishes_the_approved_commit(store, repo, prs, remote):
-    store.add(1)
+    store.add(1, "Title", "Body")
     claim = approve(store, repo, store.claim(), "hello")
     url = send(store, repo, prs, claim)
     assert repo.remote_head("airlock/ticket-1") == claim.work.commit_sha
@@ -88,7 +36,7 @@ def test_the_same_patch_always_builds_the_same_commit(repo):
 
 
 def test_a_lost_github_reply_does_not_open_a_second_pr(store, repo, prs):
-    store.add(1)
+    store.add(1, "Title", "Body")
     claim = approve(store, repo, store.claim(), "hello")
     prs.lose_next_reply = True
     with pytest.raises(TimeoutError):
@@ -98,7 +46,7 @@ def test_a_lost_github_reply_does_not_open_a_second_pr(store, repo, prs):
 
 
 def test_a_crash_before_recording_the_pr_is_recovered(store, repo, prs, clock):
-    store.add(1)
+    store.add(1, "Title", "Body")
     claim = approve(store, repo, store.claim(), "hello")
     prs.lose_next_reply = True
     with pytest.raises(TimeoutError):
@@ -133,7 +81,7 @@ def replacement(store, repo, clock):
 
 @pytest.mark.parametrize("operation", ["remote_head", "push"])
 def test_a_paused_worker_cannot_overwrite_its_replacement(store, repo, prs, clock, operation):
-    store.add(1)
+    store.add(1, "Title", "Body")
     a = approve(store, repo, store.claim(), "from A")
     sleepy = PausedRepo(repo.path, repo.remote)
     b = None
@@ -151,7 +99,7 @@ def test_a_paused_worker_cannot_overwrite_its_replacement(store, repo, prs, cloc
 
 
 def test_the_owner_replaces_a_late_push_from_a_paused_worker(store, repo, prs, clock):
-    store.add(1)
+    store.add(1, "Title", "Body")
     a = approve(store, repo, store.claim(), "from A")
     b = replacement(store, repo, clock)
     sleepy = PausedRepo(repo.path, repo.remote)
@@ -162,14 +110,14 @@ def test_the_owner_replaces_a_late_push_from_a_paused_worker(store, repo, prs, c
 
 
 def test_unreviewed_work_is_not_published(store, repo, prs):
-    store.add(1)
+    store.add(1, "Title", "Body")
     with pytest.raises(ValueError, match="review"):
         send(store, repo, prs, store.claim())
     assert prs.created == []
 
 
 def test_a_persistent_push_failure_is_raised(store, repo, prs, remote):
-    store.add(1)
+    store.add(1, "Title", "Body")
     claim = approve(store, repo, store.claim(), "hello")
     hook = remote / "hooks" / "pre-receive"
     hook.write_text("#!/bin/sh\nexit 1\n", newline="\n")

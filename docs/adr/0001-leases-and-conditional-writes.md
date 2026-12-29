@@ -8,6 +8,8 @@ We therefore treat the lease only as a way to avoid duplicate work. Correctness 
 - **Git branch:** a push succeeds only if the branch has not moved since the worker read it. The worker reads the branch first and checks its lease second. This order means a replaced worker either fails the check or finds that its replacement has already moved the branch.
 - **Pull request:** each ticket has one fixed branch name, and Airlock looks for an existing pull request before creating one. A lost reply is resolved by looking again.
 
+Escalation follows the same rules. A ticket that runs out of attempts can still be claimed, and is finished only once a person has been told, so a crash in between is recovered like any other.
+
 Recovery restarts from the last completed step in a new sandbox. It never resumes inside an old one, whose state is unknown.
 
 ## Alternatives considered

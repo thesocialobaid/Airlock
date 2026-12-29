@@ -72,6 +72,8 @@ Dotted arrows are retries. The orchestrator counts them and stops the run at the
 
 A failed check or review sends the ticket back to the Coder, with a fixed budget of 2–3 retries. Once that is spent, Airlock opens a draft PR with the failure logs so a person can take over.
 
+[How a ticket moves through Airlock](docs/workflow.md) shows every state, and which parts are built.
+
 ## Security model
 
 Issue text, repository code and model output are all treated as untrusted input.

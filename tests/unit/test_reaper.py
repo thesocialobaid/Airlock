@@ -25,7 +25,7 @@ class FakeSandboxes:
 
 
 def test_only_dead_runs_are_removed(store, clock):
-    store.add(1)
+    store.add(1, "Title", "Body")
     dead = store.claim()
     clock.now += 60
     live = store.claim()
@@ -35,7 +35,7 @@ def test_only_dead_runs_are_removed(store, clock):
 
 
 def test_a_run_that_starts_during_the_sweep_survives(store):
-    store.add(1)
+    store.add(1, "Title", "Body")
     sandboxes = FakeSandboxes()
 
     def start_run():

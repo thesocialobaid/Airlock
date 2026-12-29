@@ -12,10 +12,14 @@
 
 **Paused worker**: A worker that stops for longer than its lease, then continues without knowing it was replaced.
 
-**Work**: A patch that passed its checks, along with the commit it produces.
+**Work**: A patch, along with the commit it produces.
+
+**Failed work**: The latest patch that failed its checks or review, kept so a person can see it.
 
 **Dead run**: A run whose lease has lapsed or been given up.
 
 **Reaping**: Removing the containers and worktrees of dead runs.
 
-**Escalated**: A ticket that has used up its attempts and now needs a person.
+**Needs escalation**: A ticket that has used up its attempts, but no person has been told yet.
+
+**Escalated**: A ticket that has been handed to a person.
