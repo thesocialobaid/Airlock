@@ -18,6 +18,7 @@ packages = ["src/airlock"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]  # test this checkout, not whichever one is installed
 addopts = "--strict-markers"
 markers = ["integration: needs a running Docker engine"]
 
