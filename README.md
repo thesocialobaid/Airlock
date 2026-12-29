@@ -62,13 +62,13 @@ Dotted arrows are retries. The orchestrator counts them and stops the run at the
 
 ## Workflow
 
-1. **Claim.** A worker locks the ticket so no other worker can pick it up.
+1. **Claim.** A worker takes a lease on the ticket, which expires unless the worker keeps renewing it.
 2. **Isolate.** The orchestrator starts a fresh container with its own git worktree, resource limits and scoped token.
 3. **Code.** The Coder agent reads the issue and the repo's rules, then writes a patch.
 4. **Verify.** Tests and lint run in the sandbox. The exit code decides the result, not the agent's account of it.
 5. **Review.** A separate Reviewer agent audits the raw diff against the acceptance criteria and security rules.
 6. **Deliver.** The control plane opens the pull request. A human makes the merge decision.
-7. **Clean up.** The container, worktree and lock are released, even if the run crashed.
+7. **Clean up.** The container and worktree are removed and the ticket is released. If the run was killed before it could clean up, its lease expires and the reaper removes what it left behind.
 
 A failed check or review sends the ticket back to the Coder, with a fixed budget of 2–3 retries. Once that is spent, Airlock opens a draft PR with the failure logs so a person can take over.
 
@@ -105,8 +105,8 @@ In December 2026, OpenAI shut down its internal EIM1 agents after one person's c
 | **Deterministic checks run before AI review** | If a script can give a definite answer, a model shouldn't be paid or trusted to guess it |
 | **The Reviewer shares no conversation with the Coder** | A reviewer that inherits the Coder's reasoning is more likely to approve its mistakes |
 | **Retries are bounded, then escalated** | A ticket the agent can't solve should reach a person, not consume tokens indefinitely |
-| **Each ticket is claimed exclusively** | Parallel workers must not duplicate work or open competing pull requests |
-| **Cleanup runs in `finally` blocks** | A failed run must not leak containers or leave its ticket locked |
+| **Each ticket is claimed exclusively** | Parallel workers must not duplicate work or open competing pull requests. [How this holds when a worker is paused](docs/adr/0001-leases-and-conditional-writes.md) |
+| **Cleanup runs in `finally` blocks, backed by leases and a reaper** | `finally` handles ordinary failures, but never runs after a power cut or a killed process |
 
 ## Observability and evaluation
 
@@ -165,9 +165,10 @@ ruff check .
 - [x] Architecture and security boundaries
 - [x] Project skeleton with an enforced boundary between the planes
 - [ ] Sandbox runner: isolation, limits, guaranteed cleanup and pre-launch policy check
-- [ ] Ticket queue: intake, claiming and crash recovery
+- [x] Ticket claiming, crash recovery and idempotent publishing logic
+- [ ] Ticket intake from GitHub issues
 - [ ] Coder agent and deterministic checks
 - [ ] Reviewer agent with a clean context
-- [ ] PR publishing, bounded retries and escalation
+- [ ] GitHub pull request client, and escalation as a draft PR
 - [ ] Run telemetry and outcome-based alerts
 - [ ] Evaluation harness and published benchmark results
