@@ -2,6 +2,14 @@
 
 **Ticket**: One GitHub issue that Airlock has been asked to resolve.
 
+**Intake**: Deciding which GitHub issues become tickets.
+
+**Approval**: A maintainer's label saying that Airlock may work on an issue as it is currently written.
+
+**Held issue**: An approved issue that intake will not queue until a person looks at it.
+
+**Override**: A maintainer's label saying that suspicious text in an issue is a false alarm.
+
 **Claim**: One worker's temporary ownership of a ticket.
 
 **Lease**: The time limit on a claim. It lapses unless the worker keeps renewing it.

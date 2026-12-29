@@ -80,6 +80,7 @@ Issue text, repository code and model output are all treated as untrusted input.
 
 | Control | Purpose |
 | --- | --- |
+| **Trusted intake** | Only issues approved by someone with write access are queued. An edit after approval cancels it, and suspicious text goes back to a person |
 | **Ephemeral containers** | Each ticket gets an isolated filesystem that is destroyed after the run |
 | **Egress denied by default** | Containers start with no network. The only allowed route is a proxy to the model API, enforced by Docker rather than by a prompt |
 | **Scoped tokens injected at runtime** | Limits what a leaked token can do, and keeps secrets out of container images |
@@ -168,7 +169,7 @@ ruff check .
 - [x] Project skeleton with an enforced boundary between the planes
 - [ ] Sandbox runner: isolation, limits, guaranteed cleanup and pre-launch policy check
 - [x] Ticket claiming, crash recovery and idempotent publishing logic
-- [ ] Ticket intake from GitHub issues
+- [x] Trusted ticket intake from GitHub issues
 - [ ] Coder agent and deterministic checks
 - [ ] Reviewer agent with a clean context
 - [ ] GitHub pull request client, and escalation as a draft PR
