@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 import uuid
+from typing import Protocol
 
 from airlock.contracts.sandbox import Job, Limits, Result
 from airlock.control._process import run
@@ -24,49 +25,78 @@ log = logging.getLogger(__name__)
 
 
 class UnsafeSandbox(Exception):
-    """The container was missing a required control, so it was not started."""
+    """A required control was missing before the job started, or changed while it ran."""
+
+
+class Route(Protocol):
+    """A private network whose only other member is an egress proxy (see `egress`)."""
+
+    network: str
+    proxy_address: str
+
+    def violations(self, sandbox: str) -> list[str]:
+        """Explain what is wrong with the network, if anything."""
 
 
 def run_job(
-    sandboxes: DockerSandboxes, run_id: str, job: Job, *, runtime: str = GVISOR
+    sandboxes: DockerSandboxes,
+    run_id: str,
+    job: Job,
+    *,
+    runtime: str = GVISOR,
+    route: Route | None = None,
 ) -> Result:
     """Run a job and always remove its container. Blocks until the job ends.
 
     Claim the ticket before calling this, or the reaper may remove the container.
     Without gVisor installed this fails, unless the caller names a weaker runtime such
     as "runc". Only do that on a development machine, for tickets you wrote yourself.
+
+    The job has no network at all unless it is given a route.
     """
     # Named in advance, so it can be removed even if `docker create` never replies.
     name = f"airlock-{run_id}-{uuid.uuid4().hex[:8]}"
+    network = route.network if route else "none"
     started = time.monotonic()
     try:
-        flags = create_flags(job.limits, sandboxes.labels(run_id), runtime)
+        flags = create_flags(job.limits, sandboxes.labels(run_id), runtime, network)
+        if route:
+            flags.append(f"--add-host=egress:{route.proxy_address}")
         # The main process only waits. When it ends the container stops, so a sandbox
         # cannot outlive its time limit even if Airlock is no longer there to stop it.
         lifetime = str(job.limits.timeout_seconds + GRACE_SECONDS)
         run("docker", "create", "--name", name, *flags, job.image, "sleep", lifetime)
 
-        # Checks what Docker actually set up, not what the flags asked for.
-        (container,) = json.loads(run("docker", "container", "inspect", name))
-        if problems := violations(container, runtime):
-            raise UnsafeSandbox("; ".join(problems))
-
+        _verify(name, runtime, route)
         run("docker", "start", name)
         run("docker", "exec", "-i", name, "tar", "-xf", "-", "-C", WORKSPACE, stdin=job.files)
         startup_ms = round((time.monotonic() - started) * 1000)
         exit_code, output = _execute(name, job)
+        _verify(name, runtime, route)  # nobody may open the sandbox up while it runs either
         return Result(exit_code, output, startup_ms)
     finally:
         _remove(name)
 
 
-def create_flags(limits: Limits, labels: dict[str, str], runtime: str) -> list[str]:
+def _verify(name: str, runtime: str, route: Route | None) -> None:
+    """Check what Docker actually set up, not what the flags asked for."""
+    (container,) = json.loads(run("docker", "container", "inspect", name))
+    problems = violations(container, runtime, route.network if route else "none")
+    if route:
+        problems += route.violations(name)
+    if problems:
+        raise UnsafeSandbox("; ".join(problems))
+
+
+def create_flags(
+    limits: Limits, labels: dict[str, str], runtime: str, network: str = "none"
+) -> list[str]:
     scratch = f"rw,exec,nosuid,nodev,mode=1777,size={limits.disk_mb}m"
     return [
         "--pull=never",
         "--init",  # cleans up zombie processes
         f"--runtime={runtime}",
-        "--network=none",
+        f"--network={network}",
         "--read-only",
         "--user=1000:1000",
         "--cap-drop=ALL",
@@ -82,7 +112,7 @@ def create_flags(limits: Limits, labels: dict[str, str], runtime: str) -> list[s
     ]
 
 
-def violations(container: dict, runtime: str) -> list[str]:
+def violations(container: dict, runtime: str, network: str = "none") -> list[str]:
     """Compare Docker's own description of a container with the sandbox policy.
 
     Written as what must be true, so a setting that is missing counts as unsafe.
@@ -92,10 +122,14 @@ def violations(container: dict, runtime: str) -> list[str]:
     tmpfs = host.get("Tmpfs") or {}
     labels = config.get("Labels") or {}
     memory = host.get("Memory") or 0
+    networks = (container.get("NetworkSettings") or {}).get("Networks") or {}
     user = (config.get("User") or "").split(":")[0]
     policy = {
         "must use the required runtime": host.get("Runtime") == runtime,
-        "network must be off": host.get("NetworkMode") == "none",
+        "network must be off, or the run's own": host.get("NetworkMode") == network,
+        "must not join another network": set(networks) == {network},
+        "must not publish ports": not host.get("PortBindings")
+        and host.get("PublishAllPorts") is False,
         "system files must be read-only": host.get("ReadonlyRootfs") is True,
         "must not be privileged": host.get("Privileged") is False,
         "must drop all capabilities": host.get("CapDrop") == ["ALL"],

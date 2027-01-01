@@ -42,7 +42,7 @@ def reap(store: TicketStore, resources: Iterable[RunResources]) -> None:
 
 @dataclass(frozen=True)
 class DockerSandboxes:
-    """Containers of one Airlock instance. Each ticket database needs its own name."""
+    """Containers and networks of one Airlock instance, which needs its own name."""
 
     instance: str
 
@@ -53,15 +53,19 @@ class DockerSandboxes:
     def run_ids(self) -> set[str]:
         by_instance = f"label=airlock.instance={self.instance}"
         show_run_id = '{{.Label "airlock.run_id"}}'
-        return set(
-            run("docker", "ps", "-a", "--filter", by_instance, "--format", show_run_id).split()
-        )
+        listing = ("--filter", by_instance, "--format", show_run_id)
+        containers = run("docker", "ps", "-a", *listing)
+        networks = run("docker", "network", "ls", *listing)
+        return {*containers.split(), *networks.split()}
 
     def remove(self, run_id: str) -> None:
         filters = [f"--filter=label={key}={value}" for key, value in self.labels(run_id).items()]
         containers = run("docker", "ps", "-aq", *filters).split()
         if containers:
             run("docker", "rm", "-f", *containers)
+        networks = run("docker", "network", "ls", "-q", *filters).split()
+        if networks:
+            run("docker", "network", "rm", *networks)
 
 
 @dataclass(frozen=True)

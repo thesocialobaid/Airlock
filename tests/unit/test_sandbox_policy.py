@@ -14,9 +14,11 @@ SAFE = {
         "Memory": 67108864, "MemorySwap": 67108864, "NanoCpus": 1000000000, "PidsLimit": 32,
         "Devices": [], "DeviceRequests": None, "PidMode": "", "IpcMode": "private",
         "UTSMode": "", "UsernsMode": "", "RestartPolicy": {"Name": "no"},
+        "PortBindings": {}, "PublishAllPorts": False,
         "Tmpfs": {"/tmp": "rw,size=16m", "/workspace": "rw,size=16m"},  # noqa: S108
     },
     "Mounts": [],
+    "NetworkSettings": {"Networks": {"none": {}}},
     "Config": {
         "User": "1000:1000",
         "Labels": {"airlock.instance": "main", "airlock.run_id": "1-1"},
@@ -33,6 +35,9 @@ def test_a_locked_down_container_passes():
     [
         ("HostConfig", "Runtime", "runc"),
         ("HostConfig", "NetworkMode", "bridge"),
+        ("NetworkSettings", "Networks", {"none": {}, "bridge": {}}),
+        ("HostConfig", "PortBindings", {"80/tcp": [{"HostPort": "80"}]}),
+        ("HostConfig", "PublishAllPorts", True),
         ("HostConfig", "ReadonlyRootfs", False),
         ("HostConfig", "Privileged", True),
         ("HostConfig", "CapAdd", ["SYS_ADMIN"]),
