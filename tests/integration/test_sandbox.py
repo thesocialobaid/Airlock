@@ -27,13 +27,6 @@ RUNTIME = os.environ.get("AIRLOCK_TEST_RUNTIME", "runc")
 SMALL = Limits(memory_mb=256, disk_mb=16, cpus=1, processes=128, timeout_seconds=20)
 
 
-@pytest.fixture(scope="module", autouse=True)
-def image():
-    found = subprocess.run(["docker", "image", "inspect", "busybox"], capture_output=True)  # noqa: S607
-    if found.returncode:
-        subprocess.run(["docker", "pull", "-q", "busybox"], check=True)  # noqa: S607
-
-
 @pytest.fixture
 def sandboxes():
     """Every test also proves that its sandbox was removed."""
