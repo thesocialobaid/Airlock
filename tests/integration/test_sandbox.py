@@ -1,7 +1,13 @@
-"""Hostile commands in real sandboxes."""
+"""Hostile commands in real sandboxes.
+
+Set AIRLOCK_TEST_RUNTIME=runsc to run them behind gVisor, as CI does.
+"""
 
 import io
+import os
+import platform
 import subprocess
+import sys
 import tarfile
 import time
 import uuid
@@ -15,6 +21,7 @@ from airlock.control.sandbox import UnsafeSandbox, run_job
 
 pytestmark = pytest.mark.integration
 
+RUNTIME = os.environ.get("AIRLOCK_TEST_RUNTIME", "runc")
 SMALL = Limits(memory_mb=64, disk_mb=16, cpus=1, processes=32, timeout_seconds=20)
 
 
@@ -47,7 +54,20 @@ def repo_files():
 
 def run(sandboxes, script, limits=SMALL):
     job = Job("busybox", ("sh", "-c", script), repo_files(), limits)
-    return run_job(sandboxes, "1-1", job)
+    return run_job(sandboxes, "1-1", job, runtime=RUNTIME)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Docker runs in a virtual machine here")
+def test_only_gvisor_hides_the_host_kernel(sandboxes):
+    sees_host_kernel = run(sandboxes, "uname -r").output.strip() == platform.release()
+    assert sees_host_kernel is (RUNTIME == "runc")
+
+
+@pytest.mark.skipif(RUNTIME != "runc", reason="gVisor is installed here")
+def test_without_gvisor_nothing_runs_unless_asked_for_by_name(sandboxes):
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        run_job(sandboxes, "1-1", Job("busybox", ("true",), repo_files(), SMALL))
+    assert b"runsc" in refused.value.stderr
 
 
 def test_runs_the_command_on_the_files_and_measures_it(sandboxes):
@@ -138,7 +158,7 @@ def test_an_unsafe_container_is_never_started(sandboxes, monkeypatch, dropped):
 def test_a_broken_job_still_cleans_up(sandboxes):
     job = Job("busybox", ("true",), b"this is not a tar file", SMALL)
     with pytest.raises(subprocess.CalledProcessError):
-        run_job(sandboxes, "1-1", job)
+        run_job(sandboxes, "1-1", job, runtime=RUNTIME)
 
 
 def test_an_orphaned_sandbox_stops_by_itself(sandboxes, monkeypatch):

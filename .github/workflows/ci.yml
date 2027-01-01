@@ -56,3 +56,29 @@ jobs:
           python-version: "3.12"
       - run: pip install -e ".[dev]"
       - run: pytest tests/integration
+
+  # The same hostile tests behind gVisor, which keeps the sandbox off the host kernel.
+  gvisor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - name: Install gVisor
+        env:
+          URL: https://github.com/google/gvisor/releases/download/release-20261231.0/gvisor-x86_64.tar.bz2
+          SHA256: 00c22dcb69541c7793e95b8fdecada27172f66e0a6ea8a7ca7c47257adb5ebff
+        run: |
+          curl -fsSL --retry 3 -o /tmp/gvisor.tar.bz2 "$URL"
+          echo "$SHA256  /tmp/gvisor.tar.bz2" | sha256sum --check
+          sudo tar -xjf /tmp/gvisor.tar.bz2 -C /usr/local/bin
+          sudo /usr/local/bin/runsc install
+          sudo systemctl restart docker
+      - run: pytest tests/integration
+        env:
+          AIRLOCK_TEST_RUNTIME: runsc

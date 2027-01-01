@@ -5,11 +5,11 @@ import copy
 import pytest
 
 from airlock.contracts.sandbox import Job
-from airlock.control.sandbox import violations
+from airlock.control.sandbox import GVISOR, violations
 
 SAFE = {
     "HostConfig": {
-        "NetworkMode": "none", "ReadonlyRootfs": True, "Privileged": False,
+        "Runtime": "runsc", "NetworkMode": "none", "ReadonlyRootfs": True, "Privileged": False,
         "CapAdd": None, "CapDrop": ["ALL"], "SecurityOpt": ["no-new-privileges"],
         "Memory": 67108864, "MemorySwap": 67108864, "NanoCpus": 1000000000, "PidsLimit": 32,
         "Devices": [], "DeviceRequests": None, "PidMode": "", "IpcMode": "private",
@@ -25,12 +25,13 @@ SAFE = {
 
 
 def test_a_locked_down_container_passes():
-    assert violations(SAFE) == []
+    assert violations(SAFE, GVISOR) == []
 
 
 @pytest.mark.parametrize(
     ("section", "setting", "unsafe"),
     [
+        ("HostConfig", "Runtime", "runc"),
         ("HostConfig", "NetworkMode", "bridge"),
         ("HostConfig", "ReadonlyRootfs", False),
         ("HostConfig", "Privileged", True),
@@ -60,19 +61,19 @@ def test_a_locked_down_container_passes():
 def test_each_unsafe_setting_is_refused(section, setting, unsafe):
     container = copy.deepcopy(SAFE)
     (container[section] if section else container)[setting] = unsafe
-    assert len(violations(container)) == 1
+    assert len(violations(container, GVISOR)) == 1
 
 
 def test_a_container_without_a_memory_limit_is_refused():
     container = copy.deepcopy(SAFE)
     container["HostConfig"] |= {"Memory": 0, "MemorySwap": 0}  # Docker's defaults
-    assert violations(container) == ["must limit memory"]
+    assert violations(container, GVISOR) == ["must limit memory"]
 
 
 def test_a_setting_missing_from_the_report_is_refused():
     container = copy.deepcopy(SAFE)
     del container["HostConfig"]["NetworkMode"]
-    assert len(violations(container)) == 1
+    assert len(violations(container, GVISOR)) == 1
 
 
 def test_a_job_needs_a_command():
