@@ -87,6 +87,7 @@ Issue text, repository code and model output are all treated as untrusted input.
 | **Read-only mounts** | Prevents a run from modifying shared assets |
 | **CPU, memory and time limits** | Contains runaway processes |
 | **Policy checked before launch** | The runner refuses to start a container that is missing any of these controls, so one configuration change can't switch them off |
+| **CI without secrets** | Pull requests run agent-written code on GitHub, outside the sandbox, so the [workflow](.github/workflows/ci.yml) has no secrets and read-only access |
 | **Human merge decision** | Airlock opens pull requests but never merges them, and no agent approves its own work |
 
 ## Lessons from the EIM1 incident
@@ -167,6 +168,7 @@ ruff check .
 
 - [x] Architecture and security boundaries
 - [x] Project skeleton with an enforced boundary between the planes
+- [x] CI: lint, unit and Docker tests on every pull request
 - [ ] Sandbox runner: isolation, limits, guaranteed cleanup and pre-launch policy check
 - [x] Ticket claiming, crash recovery and idempotent publishing logic
 - [x] Trusted ticket intake from GitHub issues
