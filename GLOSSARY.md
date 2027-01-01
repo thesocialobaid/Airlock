@@ -14,6 +14,12 @@
 
 **Lease**: The time limit on a claim. It lapses unless the worker keeps renewing it.
 
+**Sandbox**: A locked-down container that runs one job and is then thrown away.
+
+**Job**: One command to run in a sandbox, with its files and limits.
+
+**Result**: What Airlock measured when a job ran. It never depends on what the command claims.
+
 **Attempt**: The number of times a ticket has been claimed. It only ever rises, so a higher attempt always replaces a lower one.
 
 **Run**: Everything done under one claim. It is identified by its ticket and attempt.
