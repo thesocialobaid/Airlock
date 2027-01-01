@@ -11,6 +11,7 @@ import sys
 import tarfile
 import time
 import uuid
+from dataclasses import replace
 
 import pytest
 
@@ -22,7 +23,8 @@ from airlock.control.sandbox import UnsafeSandbox, run_job
 pytestmark = pytest.mark.integration
 
 RUNTIME = os.environ.get("AIRLOCK_TEST_RUNTIME", "runc")
-SMALL = Limits(memory_mb=64, disk_mb=16, cpus=1, processes=32, timeout_seconds=20)
+# gVisor itself uses part of the memory and process limits, so these cannot be tiny.
+SMALL = Limits(memory_mb=256, disk_mb=16, cpus=1, processes=128, timeout_seconds=20)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -102,14 +104,20 @@ def test_a_hostile_command_gains_nothing(sandboxes):
 
 def test_a_command_that_never_ends_is_stopped(sandboxes):
     started = time.monotonic()
-    limits = Limits(memory_mb=64, disk_mb=16, cpus=1, processes=32, timeout_seconds=2)
+    limits = replace(SMALL, timeout_seconds=2)
     result = run(sandboxes, "echo started; sleep 300", limits)
     assert (result.exit_code, result.timed_out, result.output) == (None, True, "started\n")
     assert time.monotonic() - started < 20
 
 
+# Hitting a limit kills only the command under runc, but may end the whole sandbox under
+# gVisor. Either way the job must be reported as failed.
+
+
 def test_using_too_much_memory_fails_the_command(sandboxes):
-    assert run(sandboxes, "tail /dev/zero").exit_code == 137
+    result = run(sandboxes, "echo started; tail /dev/zero; exit $?")
+    assert result.output.startswith("started")
+    assert result.exit_code not in (0, None)
 
 
 def test_filling_the_disk_fails_the_command(sandboxes):
@@ -119,8 +127,10 @@ def test_filling_the_disk_fails_the_command(sandboxes):
 
 
 def test_starting_endless_processes_hits_the_limit(sandboxes):
-    result = run(sandboxes, "for i in $(seq 100); do sleep 5 & done; echo survived")
-    assert "can't fork" in result.output
+    result = run(sandboxes, "echo started; for i in $(seq 500); do sleep 9 & done; echo survived")
+    assert result.output.startswith("started")
+    assert "survived" not in result.output
+    assert result.exit_code not in (0, None)
 
 
 def test_endless_output_is_cut_to_the_most_recent_part(sandboxes):
@@ -166,7 +176,7 @@ def test_an_orphaned_sandbox_stops_by_itself(sandboxes, monkeypatch):
     monkeypatch.setattr(sandbox, "GRACE_SECONDS", 1)
     monkeypatch.setattr(sandbox, "_execute", lambda *args: pytest.fail("simulated crash"))
     monkeypatch.setattr(sandbox, "_remove", lambda name: None)
-    limits = Limits(memory_mb=64, disk_mb=16, cpus=1, processes=32, timeout_seconds=1)
+    limits = replace(SMALL, timeout_seconds=1)
     with pytest.raises(pytest.fail.Exception):
         run(sandboxes, "true", limits)
     try:
