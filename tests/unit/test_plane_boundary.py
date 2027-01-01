@@ -8,9 +8,10 @@ import pytest
 SRC = Path(__file__).resolve().parents[2] / "src"
 
 FORBIDDEN = {
-    "control": {"worker"},
-    "worker": {"control"},
-    "contracts": {"control", "worker"},
+    "control": {"worker", "proxy"},
+    "worker": {"control", "proxy"},
+    "contracts": {"control", "worker", "proxy"},
+    "proxy": {"control", "worker", "contracts"},
 }
 
 

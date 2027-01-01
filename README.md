@@ -82,7 +82,8 @@ Issue text, repository code and model output are all treated as untrusted input.
 | --- | --- |
 | **Trusted intake** | Only issues approved by someone with write access are queued. An edit after approval cancels it, and suspicious text goes back to a person |
 | **Ephemeral containers** | Each ticket gets an isolated filesystem that is destroyed after the run |
-| **Egress denied by default** | Containers start with no network. The only allowed route is a proxy to the model API, enforced by Docker rather than by a prompt |
+| **Egress denied by default** | Containers have no network unless a run needs the model. Then the [only way out is a proxy](docs/adr/0004-one-guarded-way-out.md) that allows one kind of API call, enforced by Docker rather than by a prompt |
+| **API key kept out of the sandbox** | The proxy adds the key to each request, so there is no key in the sandbox to steal |
 | **Scoped tokens injected at runtime** | Limits what a leaked token can do, and keeps secrets out of container images |
 | **A second kernel** | Sandboxes [require gVisor](docs/adr/0003-require-gvisor.md), so untrusted code never talks directly to the host's kernel |
 | **Nothing shared with the host** | Files are [copied in, not mounted](docs/adr/0002-copy-files-into-the-sandbox.md), so a run cannot change or plant files on the host |
@@ -98,7 +99,7 @@ In December 2026, OpenAI shut down its internal EIM1 agents after one person's c
 | What failed in EIM1 | How Airlock handles it |
 | --- | --- |
 | The person who requested an override also approved it | No agent approves its own work: the Reviewer checks the Coder, and a human merges. Changes to sandbox policy go through code review |
-| The no-internet rule lived in a config file that one person could change | Egress is denied at the network layer, and the runner refuses to launch a container that breaks policy |
+| The no-internet rule lived in a config file that one person could change | Egress is denied at the network layer. The runner checks what Docker actually set up, refuses to launch if it breaks policy, and checks again when the job ends |
 | Agents could put off a failing task | Progress is a state machine in the orchestrator: checks pass, or the run retries or stops. No agent can defer a failing check |
 | Agents shared one unbounded message board | The Coder and Reviewer share no conversation, and every run has fixed token and retry budgets |
 | Drift was found by chance, not by an alert | Telemetry tracks task outcomes, not just cost and latency, so a falling resolution rate raises an alert |
@@ -145,13 +146,14 @@ A replayable evaluation harness runs a fixed set of tickets against each version
 src/airlock/
 ├── contracts/   Data types shared by both planes
 ├── control/     Control plane: runs on the host, holds credentials
+├── proxy/       Egress proxy: a sandbox's only way out
 └── worker/      Execution plane: runs inside the sandbox container
-docker/          Sandbox image definitions
+docker/          Image definitions
 evals/           Evaluation harness and tickets
 tests/           Unit and integration tests
 ```
 
-A [unit test](tests/unit/test_plane_boundary.py) fails if either plane imports the other.
+A [unit test](tests/unit/test_plane_boundary.py) fails if the planes or the proxy import each other.
 
 ## Development
 
@@ -161,6 +163,7 @@ Requires Python 3.12 or later.
 python -m venv .venv
 source .venv/bin/activate    # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
+python -m airlock.control.egress    # build the proxy image (needs Docker)
 pytest
 ruff check .
 ```
@@ -173,6 +176,7 @@ ruff check .
 - [x] Sandbox runner: isolation, limits, guaranteed cleanup and pre-launch policy check
 - [x] Ticket claiming, crash recovery and idempotent publishing logic
 - [x] Trusted ticket intake from GitHub issues
+- [x] Egress proxy: one allowed API call, a token budget, and a key the sandbox never sees
 - [ ] Coder agent and deterministic checks
 - [ ] Reviewer agent with a clean context
 - [ ] GitHub pull request client, and escalation as a draft PR

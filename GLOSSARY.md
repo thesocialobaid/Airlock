@@ -20,6 +20,12 @@
 
 **Result**: What Airlock measured when a job ran. It never depends on what the command claims.
 
+**Egress**: Anything that leaves a sandbox over the network.
+
+**Egress proxy**: The only thing a sandbox can reach. It allows one kind of model request, adds the API key and counts tokens.
+
+**Route**: One run's private network and its egress proxy.
+
 **Attempt**: The number of times a ticket has been claimed. It only ever rises, so a higher attempt always replaces a lower one.
 
 **Run**: Everything done under one claim. It is identified by its ticket and attempt.
@@ -32,7 +38,7 @@
 
 **Dead run**: A run whose lease has lapsed or been given up.
 
-**Reaping**: Removing the containers and worktrees of dead runs.
+**Reaping**: Removing the containers, networks and worktrees of dead runs.
 
 **Needs escalation**: A ticket that has used up its attempts, but no person has been told yet.
 
