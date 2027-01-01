@@ -63,12 +63,12 @@ Dotted arrows are retries. The orchestrator counts them and stops the run at the
 ## Workflow
 
 1. **Claim.** A worker takes a lease on the ticket, which expires unless the worker keeps renewing it.
-2. **Isolate.** The orchestrator starts a fresh container with its own git worktree, resource limits and scoped token.
+2. **Isolate.** The orchestrator starts a fresh container with its own copy of the repository, resource limits and scoped token.
 3. **Code.** The Coder agent reads the issue and the repo's rules, then writes a patch.
 4. **Verify.** Tests and lint run in the sandbox. The exit code decides the result, not the agent's account of it.
 5. **Review.** A separate Reviewer agent audits the raw diff against the acceptance criteria and security rules.
 6. **Deliver.** The control plane opens the pull request. A human makes the merge decision.
-7. **Clean up.** The container and worktree are removed and the ticket is released. If the run was killed before it could clean up, its lease expires and the reaper removes what it left behind.
+7. **Clean up.** The container is removed and the ticket is released. If the run was killed before it could clean up, its lease expires and the reaper removes what it left behind.
 
 A failed check or review sends the ticket back to the Coder, with a fixed budget of 2–3 retries. Once that is spent, Airlock opens a draft PR with the failure logs so a person can take over.
 
@@ -84,7 +84,7 @@ Issue text, repository code and model output are all treated as untrusted input.
 | **Ephemeral containers** | Each ticket gets an isolated filesystem that is destroyed after the run |
 | **Egress denied by default** | Containers start with no network. The only allowed route is a proxy to the model API, enforced by Docker rather than by a prompt |
 | **Scoped tokens injected at runtime** | Limits what a leaked token can do, and keeps secrets out of container images |
-| **Read-only mounts** | Prevents a run from modifying shared assets |
+| **Nothing shared with the host** | Files are [copied in, not mounted](docs/adr/0002-copy-files-into-the-sandbox.md), so a run cannot change or plant files on the host |
 | **CPU, memory and time limits** | Contains runaway processes |
 | **Policy checked before launch** | The runner refuses to start a container that is missing any of these controls, so one configuration change can't switch them off |
 | **CI without secrets** | Pull requests run agent-written code on GitHub, outside the sandbox, so the [workflow](.github/workflows/ci.yml) has no secrets and read-only access |
@@ -134,7 +134,7 @@ A replayable evaluation harness runs a fixed set of tickets against each version
 | Area | Technology |
 | --- | --- |
 | Agents | Claude Agent SDK |
-| Isolation | Docker, git worktrees |
+| Isolation | Docker |
 | Integration | GitHub API, GitHub Actions |
 | Evaluation | Custom replayable harness |
 
@@ -169,7 +169,7 @@ ruff check .
 - [x] Architecture and security boundaries
 - [x] Project skeleton with an enforced boundary between the planes
 - [x] CI: lint, unit and Docker tests on every pull request
-- [ ] Sandbox runner: isolation, limits, guaranteed cleanup and pre-launch policy check
+- [x] Sandbox runner: isolation, limits, guaranteed cleanup and pre-launch policy check
 - [x] Ticket claiming, crash recovery and idempotent publishing logic
 - [x] Trusted ticket intake from GitHub issues
 - [ ] Coder agent and deterministic checks
