@@ -12,4 +12,3 @@ This also allows a simple policy: a sandbox that shares any host file is refused
 - Files are held in memory, so a large repository needs a higher memory limit.
 - Every job pays for the copy. `startup_ms` includes it, so the cost stays visible.
 - Each sandbox runs one command. Nothing carries over to the next one unless the control plane passes it on.
-- Containers share the host's kernel, so a kernel flaw could still allow an escape. Running untrusted tickets from strangers would need stronger isolation, such as gVisor or a virtual machine.

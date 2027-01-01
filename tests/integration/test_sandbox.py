@@ -90,7 +90,8 @@ def test_a_hostile_command_gains_nothing(sandboxes):
         """
         id -u
         touch /etc/x 2>/dev/null && echo WROTE_SYSTEM
-        ls /sys/class/net | grep -v '^lo$' && echo HAS_NETWORK
+        tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '
+        wget -q -T 3 -O- http://1.1.1.1 2>/dev/null && echo HAS_NETWORK
         ls /var/run/docker.sock 2>/dev/null && echo HAS_DOCKER
         grep CapEff /proc/self/status
         env | cut -d= -f1 | sort | tr '\\n' ' '
@@ -98,8 +99,9 @@ def test_a_hostile_command_gains_nothing(sandboxes):
     )
     lines = result.output.split("\n")
     assert lines[0] == "1000"
-    assert lines[1].split() == ["CapEff:", "0000000000000000"]
-    assert set(lines[2].split()) <= {"HOME", "HOSTNAME", "PATH", "PWD", "SHLVL"}
+    assert lines[1] == "lo"  # no way out: only the sandbox's link to itself
+    assert lines[2].split() == ["CapEff:", "0000000000000000"]
+    assert set(lines[3].split()) <= {"HOME", "HOSTNAME", "PATH", "PWD", "SHLVL"}
 
 
 def test_a_command_that_never_ends_is_stopped(sandboxes):

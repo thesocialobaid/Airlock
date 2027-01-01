@@ -84,6 +84,7 @@ Issue text, repository code and model output are all treated as untrusted input.
 | **Ephemeral containers** | Each ticket gets an isolated filesystem that is destroyed after the run |
 | **Egress denied by default** | Containers start with no network. The only allowed route is a proxy to the model API, enforced by Docker rather than by a prompt |
 | **Scoped tokens injected at runtime** | Limits what a leaked token can do, and keeps secrets out of container images |
+| **A second kernel** | Sandboxes [require gVisor](docs/adr/0003-require-gvisor.md), so untrusted code never talks directly to the host's kernel |
 | **Nothing shared with the host** | Files are [copied in, not mounted](docs/adr/0002-copy-files-into-the-sandbox.md), so a run cannot change or plant files on the host |
 | **CPU, memory and time limits** | Contains runaway processes |
 | **Policy checked before launch** | The runner refuses to start a container that is missing any of these controls, so one configuration change can't switch them off |
