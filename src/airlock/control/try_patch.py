@@ -47,7 +47,8 @@ def main() -> int:
         checker = Checker(repo, plan, Path(folder) / "baselines", execute)
         started = time.monotonic()
         problem = checker.prepare(base_sha)
-        print(f"original code: {problem or 'ok'} ({time.monotonic() - started:.1f} s)")
+        state = "cannot be checked" if problem else "ok"
+        print(f"original code: {state} ({time.monotonic() - started:.1f} s)")
         report = checker.check(1, base_sha, patch)
     for stage in report.stages:
         print(f"{stage.name}: exit code {stage.exit_code} ({stage.seconds:.1f} s)")

@@ -109,6 +109,7 @@ class Baseline:
     exit_code: int | None
     seconds: float
     tests: SuiteResult
+    output: str = field(default="", repr=False)  # untrusted, and not remembered
 
     def usable(self, stage: Stage) -> bool:
         if stage.reads_tests:  # pytest returns 1 when it ran normally and a test failed
@@ -132,8 +133,10 @@ class Checker:
         if problem := self._too_big(files):
             return f"the repository is {problem}"
         for stage in self.plan.stages:
-            if not self._baseline(stage, base_sha, files).usable(stage):
-                return f"{stage.name} cannot run on the original code"
+            baseline = self._baseline(stage, base_sha, files)
+            if not baseline.usable(stage):
+                shown = baseline.output[-FEEDBACK_CHARS:]
+                return f"{stage.name} cannot run on the original code\n\n{shown}".strip()
         return None
 
     def check(
@@ -195,7 +198,9 @@ class Checker:
             return Baseline(data["exit_code"], data["seconds"], tests)
 
         result, seconds = self._execute(stage, files)
-        baseline = Baseline(result.exit_code, seconds, SuiteResult.read(result.output))
+        baseline = Baseline(
+            result.exit_code, seconds, SuiteResult.read(result.output), errors_only(result.output)
+        )
         if baseline.usable(stage):  # a bad result may be a passing problem, so try again
             data = {
                 "exit_code": baseline.exit_code,

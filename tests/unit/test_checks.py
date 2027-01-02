@@ -177,11 +177,11 @@ def test_problems_that_were_already_there_are_not_blamed_on_the_patch(project, s
     assert report.failed_tests == (ADD,)
 
 
-@pytest.mark.parametrize("broken", [ok(None), ran([ADD], code=2), ran([], [ADD]), ok(0)])
+@pytest.mark.parametrize("broken", [ok(None, "why"), ok(2, "why"), ok(0, "why")])
 def test_a_repository_whose_tests_cannot_run_goes_to_a_person(project, sandbox, checker, broken):
     """Checked before the Coder starts, so no model call is wasted on it."""
     sandbox.base["pytest"] = broken
-    assert checker().prepare(project.base)
+    assert "why" in checker().prepare(project.base)
     report = checker().check(1, project.base, project.patch(FIX))
     assert report.outcome is Outcome.NEEDS_PERSON
     sandbox.base["pytest"] = ran([ADD])
@@ -492,3 +492,9 @@ def test_only_the_final_summary_counts():
     found = SuiteResult.read(output)
     assert found.passed == {"a::b[c d]"}
     assert found.failed == {"a::e[1]", "z.py"}
+
+
+@pytest.mark.parametrize("broken", [ran([ADD], code=2), ran([], [ADD])])
+def test_an_unfinished_or_hopeless_test_run_is_not_a_baseline(project, sandbox, checker, broken):
+    sandbox.base["pytest"] = broken
+    assert checker().prepare(project.base)
