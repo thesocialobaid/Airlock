@@ -10,7 +10,7 @@ So every patch is checked before it is pushed. This is also the cheapest check, 
 | --- | --- |
 | **Passed** | Nothing below was found |
 | **Back to the Coder** | A secret in a known format, or an invisible character |
-| **A person** | Text that only looks like a secret, a link to another file or repository, something that cannot be read as text, or a change to a sensitive file |
+| **A person** | Text that only looks like a secret, pieces that form one when joined, long random-looking text, a link to another file or repository, something that cannot be read as text, or a change to a sensitive file |
 
 Sensitive files are those that can run on GitHub or a developer's computer, change who must approve, hide changes in a review, give instructions to AI agents, or change dependencies. A ticket may really need such a change, so a script cannot decide. The full list is in `patch_check.py`.
 
@@ -33,6 +33,21 @@ Gitleaks knows more than 200 formats, far more than we could maintain. To add a 
 
 It reads untrusted files, so it runs in a sandbox. Each scan includes a made-up secret that it must find. If it doesn't, the scan counts for nothing.
 
+## Secrets in disguise
+
+A scanner only recognises a secret that is written down as it is. Two more checks look for disguises. Both can be wrong, so they ask a person instead of failing the patch.
+
+- **Split into pieces:** the scanner also reads every changed file with its pieces joined, both those next to each other (`"abc" + "def"`) and all quoted texts in the file, in order.
+- **Encrypted, or in an unknown format:** text of 32 characters or more that is too random to be a name or a path. This also stops commit hashes and checksums, about 1 line in 20,000 of Python's standard library.
+
+No check can recognise every disguise. These still get through:
+
+- pieces that are in the wrong order, in different files, or changed by code
+- random text shorter than 32 characters, or split into short pieces. Searching the joined pieces for random text would also stop about 1 ordinary file in 20, mostly lists of names
+- a secret written as ordinary words
+
+So the real protection is that the Coder never sees a secret. No sandbox holds Airlock's own key. Before the Coder agent is connected, files in the repository that contain secrets must be kept out of its sandbox too.
+
 ## Alternatives considered
 
 - **Our own short list of formats:** easy to explain and has no dependencies, but would miss most services.
@@ -41,7 +56,7 @@ It reads untrusted files, so it runs in a sandbox. Each scan includes a made-up 
 
 ## Consequences
 
-- A secret that is split up, encrypted or in an unknown format can still get through. The main protection is that no sandbox holds Airlock's own key.
+- Some disguised secrets can still get through, as listed above.
 - A few Gitleaks rules only apply to certain file names, so they never match.
 - Every dependency or workflow change waits for a person, even a harmless one.
 - A person cannot approve such a patch yet. That comes with escalation.

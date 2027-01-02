@@ -96,6 +96,23 @@ def test_secrets_are_found_however_they_are_hidden(check):
     assert not any(secret in verdict.feedback() for secret in (TOKEN, AWS, ENCODED))
 
 
+def test_disguised_secrets_go_to_a_person(check):
+    half = len(TOKEN) // 2
+    letters = ", ".join(f"'{char}'" for char in TOKEN)
+    encrypted = bytes(byte ^ 90 for byte in secrets.token_bytes(8) + TOKEN.encode())
+    disguised = {
+        "added.py": f"a = '{TOKEN[:half]}' + '{TOKEN[half:]}'\n",
+        "variables.py": f"a = '{TOKEN[:half]}'\nb = '{TOKEN[half:]}'\nc = a + b\n",
+        "letters.js": f"const a = [{letters}].join('');\n",
+        "encrypted.py": f"a = '{base64.b64encode(encrypted).decode()}'\n",
+        "encrypted_hex.py": f"a = '{encrypted.hex()}'\n",
+        "unknown_format.py": f"a = 'acme.{random_text(48)}'\n",
+    }
+    verdict = check(disguised)
+    assert verdict.outcome is Outcome.NEEDS_PERSON
+    assert {problem.path for problem in verdict.problems} == disguised.keys()
+
+
 def test_no_position_in_a_big_file_is_overlooked(check):
     """Gitleaks itself cuts files into parts, and misses a token on the edge of one.
 
@@ -113,7 +130,7 @@ def test_ordinary_code_raises_no_alarm(check):
         {
             "test_login.py": 'def test_login():\n    assert login("ann", password="test123")\n',
             "config.py": 'import os\n\nAPI_KEY = os.environ["API_KEY"]\nSECRET_NAME = "db-main"\n',
-            "data.py": f'SHA = "{uuid.uuid4().hex}"\nEXAMPLE = "AKIA' + 'IOSFODNN7EXAMPLE"\n',
+            "data.py": f'ID = "{uuid.uuid4()}"\nEXAMPLE = "AKIA' + 'IOSFODNN7EXAMPLE"\n',
         }
     )
     assert (verdict.outcome, verdict.problems) == (Outcome.PASSED, ())

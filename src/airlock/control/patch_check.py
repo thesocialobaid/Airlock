@@ -4,8 +4,8 @@ A push can start GitHub Actions and cannot be taken back, so this happens first.
 compares the files before and after the patch rather than the text of the patch, which
 can be made to hide things.
 
-The scanner will miss secrets that are split up or disguised. What protects Airlock's own
-key is that no sandbox ever holds it.
+No scanner can recognise every disguise. What protects Airlock's own key is that no
+sandbox ever holds it, so the Coder has nothing to disguise.
 """
 
 import json
@@ -20,15 +20,16 @@ from fnmatch import fnmatchcase
 from airlock.contracts.sandbox import Job, Limits, Result
 from airlock.control.characters import is_invisible
 from airlock.control.checks import Outcome
+from airlock.control.disguises import joined, random_looking
 from airlock.control.repo import EXECUTABLE, REGULAR, BadPatch, Change, ControlRepo
 from airlock.control.sandbox import MAX_OUTPUT_BYTES
 
 MAX_PATCH_BYTES = 1_000_000
-MAX_SCAN_BYTES = 20_000_000
+MAX_SCAN_BYTES = 10_000_000
 MAX_SECRETS = 200
 TOO_MANY = "contains too many possible secrets to list"
 PIECE_BYTES, OVERLAP_BYTES = 24_000, 8_000  # longer secrets than the overlap may be missed
-SCAN_LIMITS = Limits(memory_mb=1024, disk_mb=128, cpus=1, processes=128, timeout_seconds=60)
+SCAN_LIMITS = Limits(memory_mb=1024, disk_mb=256, cpus=1, processes=128, timeout_seconds=60)
 # `--ignore-gitleaks-allow`: otherwise a comment in the patch could switch the scanner off.
 SCAN = (
     "sh", "-c",
@@ -143,16 +144,22 @@ class PatchCheck:
     def _secrets(self, changes: list[Change], contents: dict[str, bytes]) -> list[Problem]:
         """Scan the changed files. Secrets that were already in them are not reported."""
         # Files are numbered, because Gitleaks skips some names, such as node_modules.
-        pieces, places = {}, {}
+        pieces, places, rebuilt = {}, {}, {}
         for number, change in enumerate(changes):
-            if change.old_sha:
-                for first_line, piece in _pieces(contents[change.old_sha]):
-                    pieces[f"old/{number}-{first_line}-{len(pieces)}"] = piece
-            if change.new_sha:
-                for first_line, piece in _pieces(contents[change.new_sha]):
-                    name = f"new/{number}-{first_line}-{len(pieces)}"
+            for side, sha in (("old", change.old_sha), ("new", change.new_sha)):
+                if sha is None:
+                    continue
+                for first_line, piece in _pieces(contents[sha]):
+                    name = f"{side}/{number}-{first_line}-{len(pieces)}"
                     pieces[name] = piece
-                    places[name] = (change.path, first_line)
+                    if side == "new":
+                        places[name] = (change.path, first_line)
+                for whole in joined(contents[sha].decode(errors="replace")):
+                    for _, piece in _pieces(whole.text.encode()):
+                        name = f"{side}/{number}-joined-{len(pieces)}"
+                        pieces[name] = piece
+                        if side == "new":
+                            rebuilt[name] = (change, whole)
         letters = string.ascii_letters + string.digits
         planted = "ghp_" + "".join(secrets.choice(letters) for _ in range(36))
         pieces["planted"] = f"token = '{planted}'\n".encode()
@@ -171,7 +178,15 @@ class PatchCheck:
             raise ScannerBroken("it did not find the planted secret")
 
         known = {item["Secret"] for item in found if item["File"].startswith("old/")}
-        new = {item["Secret"] for item in found if item["File"] in places} - known
+        whole = {item["Secret"] for item in found if item["File"] in places} - known
+        split = {
+            item["Secret"]
+            for item in found
+            if item["File"] in rebuilt and item["RuleID"] not in GUESSES
+        }
+        # Joining can also add text to a secret that was already seen as it is.
+        split = {text for text in split if not any(seen in text for seen in known | whole)}
+        new = whole | split
         if len(new) > MAX_SECRETS:
             return [_must_fix("the patch", TOO_MANY)]
         # A piece can end in the middle of an old secret, which then looks like a new one.
@@ -179,7 +194,14 @@ class PatchCheck:
         new = {secret for secret in new if not any(secret.encode() in data for data in old)}
         problems = []
         for item in found:
-            if item["File"] not in places or item["Secret"] not in new:
+            if item["Secret"] not in new:
+                continue
+            if item["File"] in rebuilt and item["Secret"] in split:
+                change, file = rebuilt[item["File"]]
+                text = f"has pieces that together look like a secret ({item['RuleID']})"
+                place, line = _printable(change.path), file.line_of(item["Secret"])
+                problems.append(Problem(place, line, text, Severity.NEEDS_PERSON))
+            if item["File"] not in places:
                 continue
             (path, first_line), rule = places[item["File"]], item["RuleID"]
             line = first_line + item["StartLine"] - 2  # each piece starts with an extra line
@@ -232,12 +254,22 @@ def _text_problems(path: str, old: bytes | None, new: bytes) -> list[Problem]:
         if old is not None and _as_text(old) is None:
             return []  # it could not be read before either
         return [_needs_person(path, "is not readable text")]
-    before = set((_as_text(old or b"") or "").split("\n"))
-    return [
-        _must_fix(path, "contains an invisible character", number)
-        for number, line in enumerate(text.split("\n"), start=1)
-        if line not in before and any(_hidden(char) for char in line)
-    ]
+    before = _as_text(old or b"") or ""
+    lines_before = set(before.split("\n"))
+    problems, random_lines = [], []
+    for number, line in enumerate(text.split("\n"), start=1):
+        if line in lines_before:
+            continue
+        if any(_hidden(char) for char in line):
+            problems.append(_must_fix(path, "contains an invisible character", number))
+        if any(found not in before for found in random_looking(line)):
+            random_lines.append(number)
+    if random_lines:  # reported once, as a file of checksums has one on every line
+        rule = "contains random-looking text, which may be a secret in disguise"
+        if len(random_lines) > 1:
+            rule += f" (on {len(random_lines)} lines)"
+        problems.append(_needs_person(path, rule, random_lines[0]))
+    return problems
 
 
 def _hidden(char: str) -> bool:
@@ -257,8 +289,8 @@ def _must_fix(path: str, rule: str, line: int | None = None) -> Problem:
     return Problem(_printable(path), line, rule, Severity.MUST_FIX)
 
 
-def _needs_person(path: str, rule: str) -> Problem:
-    return Problem(_printable(path), None, rule, Severity.NEEDS_PERSON)
+def _needs_person(path: str, rule: str, line: int | None = None) -> Problem:
+    return Problem(_printable(path), line, rule, Severity.NEEDS_PERSON)
 
 
 def _printable(path: str) -> str:

@@ -138,6 +138,86 @@ def test_an_old_encoded_secret_is_not_taken_for_a_new_one(project, scanner):
     assert found(verdict) == ["old.txt:2: contains a secret (jwt-base64)"]
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "a = 1\nb = 'KE' + 'Y1'\n",
+        "a = 1\nb = ['KE', 'Y1']\n",
+        "a = 1\nb = ('K'\n  'E'\n  'Y1')\n",
+        "a = 1\nb = 'KE'\nc = 'Y1'\nd = b + c\n",
+        'a = 1\nb = "KE" + `Y1`\n',
+        "a = 'x' + 'y'\nb = 'KE' + 'Y1'\n",  # only found by joining neighbours
+    ],
+)
+def test_a_secret_split_into_pieces_goes_to_a_person(check, code):
+    verdict = check({"config.py": code})
+    assert verdict.outcome is Outcome.NEEDS_PERSON
+    assert found(verdict) == [
+        "config.py:2: has pieces that together look like a secret (github-pat)"
+    ]
+
+
+def test_pieces_that_were_already_there_or_only_look_suspicious_are_ignored(project, scanner):
+    project.write({"old.py": "b = 'KE' + 'Y1'\n"})
+    project.base = project.commit()
+    patch = project.patch({"old.py": "b = 'KE' + 'Y1'\nc = 'GUE' + 'SS1'\n"})
+    verdict = PatchCheck(project.repo, "image", scanner).check(1, project.base, patch)
+    assert verdict.problems == ()
+
+
+def test_a_whole_secret_is_not_also_reported_as_split(check):
+    verdict = check({"config.py": "b = 'KEY1'\nc = 'a' + 'b'\n"})
+    assert found(verdict) == ["config.py:1: contains a secret (github-pat)"]
+
+
+RANDOM = "q7Zt2LxV9" + "bKc4WmR8sYhD3nGf6JpT1vQe5Xa0UoB"  # split, so that we do not flag this
+
+
+def test_the_line_is_right_when_earlier_lines_were_joined_too(check):
+    verdict = check({"config.py": "a = ('x'\n  'y')\nb = '' + 'KE' + 'Y1'\n"})
+    assert [problem.line for problem in verdict.problems] == [3]
+
+
+@pytest.mark.parametrize("text", [RANDOM, "9f8b7c6d5e4f3a2b" * 2])
+def test_random_text_goes_to_a_person_unless_it_was_already_there(project, scanner, text):
+    check = PatchCheck(project.repo, "image", scanner).check
+    verdict = check(1, project.base, project.patch({"data.py": f"a = 1\nb = '{text}'\n"}))
+    assert verdict.outcome is Outcome.NEEDS_PERSON
+    assert found(verdict) == [
+        "data.py:2: contains random-looking text, which may be a secret in disguise"
+    ]
+    assert text not in repr(verdict)
+
+    project.write({"data.py": f"b = '{text}'\n"})
+    project.base = project.commit()
+    moved = project.patch({"data.py": f"settings = ['{text}']\n"})
+    assert check(1, project.base, moved).outcome is Outcome.PASSED
+
+
+def test_random_text_is_reported_once_per_file(check):
+    lines = "".join(f"{digit}{'9f8b7c6d5e4f3a2b' * 2}\n" for digit in range(3))
+    assert found(check({"sums.txt": "sums\n" + lines})) == [
+        "sums.txt:2: contains random-looking text, which may be a secret in disguise (on 3 lines)"
+    ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "src/airlock/control/a_rather_long_folder_name/patch_check.py",
+        "test_a_very_long_name_for_a_test_that_explains_itself_in_2_ways",
+        "AbstractSingletonProxyFactoryBean2Configuration",
+        "=" * 80,
+        "0" * 64,
+        "commit 9f8b7c6d5e4f3a2b7c6d",
+        "the-quick-brown-fox-jumps-over-the-lazy-dog-1984",
+        "https://example.com/docs/getting-started/installation-guide-2",
+    ],
+)
+def test_long_ordinary_text_raises_no_alarm(check, line):
+    assert check({"notes.txt": line + "\n"}).outcome is Outcome.PASSED
+
+
 def test_one_line_is_reported_once(check):
     assert len(check({"a.txt": "KEY1 KEY2\n"}).problems) == 1
 
