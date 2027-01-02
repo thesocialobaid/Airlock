@@ -46,7 +46,7 @@
 
 **Dead run**: A run whose lease has lapsed or been given up.
 
-**Reaping**: Removing the containers, networks and worktrees of dead runs.
+**Reaping**: Removing the containers and networks of dead runs.
 
 **Needs escalation**: A ticket that has used up its attempts, but no person has been told yet.
 
