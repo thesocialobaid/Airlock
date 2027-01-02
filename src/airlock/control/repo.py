@@ -4,6 +4,7 @@ import io
 import os
 import tarfile
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -55,18 +56,18 @@ class ControlRepo:
                 files[path.decode(errors="surrogateescape")] = File(mode, sha, int(size))
         return files
 
-    def archive(self, files: Files) -> bytes:
-        """Pack files as a tar archive.
+    def archive(self, files: Files, changed: Mapping[str, bytes] | None = None) -> bytes:
+        """Pack files as a tar archive, with new contents for those in `changed`.
 
         `git archive` is not used, because a patch can add a .gitattributes file that
         makes it leave things out.
         """
-        contents = self._read({file.sha for file in files.values()})
+        contents = self.read({file.sha for file in files.values()})
         archive = io.BytesIO()
         with tarfile.open(fileobj=archive, mode="w", format=tarfile.GNU_FORMAT) as tar:
             for path, file in sorted(files.items()):
                 entry = tarfile.TarInfo(path)
-                data = contents[file.sha]
+                data = (changed or {}).get(path, contents[file.sha])
                 if file.mode == SYMLINK:
                     entry.type = tarfile.SYMTYPE
                     entry.linkname = data.decode(errors="surrogateescape")
@@ -77,7 +78,7 @@ class ControlRepo:
                 tar.addfile(entry, io.BytesIO(data))
         return archive.getvalue()
 
-    def _read(self, shas: set[str]) -> dict[str, bytes]:
+    def read(self, shas: set[str]) -> dict[str, bytes]:
         wanted = sorted(shas)
         reply = io.BytesIO(
             self._git_bytes("cat-file", "--batch", stdin="".join(f"{s}\n" for s in wanted).encode())

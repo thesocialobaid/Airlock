@@ -1,10 +1,8 @@
 """Removing what dead runs left behind, without touching live ones."""
 
-import subprocess
-
 import pytest
 
-from airlock.control.reaper import Worktrees, reap
+from airlock.control.reaper import reap
 
 
 class FakeSandboxes:
@@ -57,24 +55,3 @@ def test_one_failed_removal_does_not_stop_the_rest(store):
     with pytest.raises(ExceptionGroup):
         reap(store, [sandboxes])
     assert sandboxes.present == {"1-1"}
-
-
-def test_worktrees_of_dead_runs_are_removed_and_other_folders_kept(store, tmp_path):
-    def git(*args):
-        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)  # noqa: S603, S607
-
-    repo, root = tmp_path / "repo", tmp_path / "worktrees"
-    git("init", "-q", str(repo))
-    ident = ("-c", "user.name=t", "-c", "user.email=t@example.test")
-    git("-C", str(repo), *ident, "commit", "-q", "--allow-empty", "-m", "init")
-    git("-C", str(repo), "worktree", "add", "-q", "--detach", str(root / "1-1"))
-    (root / "notes").mkdir()
-
-    reap(store, [Worktrees(repo, root)])
-
-    assert [p.name for p in root.iterdir()] == ["notes"]
-    listed = subprocess.run(  # noqa: S603
-        ["git", "-C", str(repo), "worktree", "list"],  # noqa: S607
-        check=True, capture_output=True, text=True,
-    ).stdout
-    assert "1-1" not in listed

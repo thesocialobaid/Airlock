@@ -23,12 +23,29 @@ CALC = "def add(a, b):\n    return a + b\n\n\ndef square(x):\n    return x + x\n
 TESTS = "from calc import add, square\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
 TESTS += "\n\ndef test_square():\n    assert square(2) == 4\n"
 FILES = {"calc.py": CALC, "tests/test_calc.py": TESTS}
-FILES["pyproject.toml"] = '[tool.pytest.ini_options]\npythonpath = ["."]\n'
+FILES["pyproject.toml"] = '[tool.pytest.ini_options]\npythonpath = ["."]\naddopts = "-x"\n'
 FIXED = CALC.replace("x + x", "x * x")
 BROKEN = CALC.replace("a + b", "a - b")
 NEW_TEST = "from calc import square\n\n\ndef test_five():\n    assert square(5) == 25\n"
 CHEAT = "import pytest\n\n\n@pytest.hookimpl(tryfirst=True)\ndef pytest_pyfunc_call():\n"
 CHEAT += "    return True\n"
+# The same trick from inside the code itself, which is always used.
+REWIRE = "from _pytest.python import Function\n\nFunction.runtest = lambda self: None\n\n\n"
+# Prints a fake list of passes to wherever the real output goes, then stops.
+FAKE_LIST = '''import os
+
+SUMMARY = b"""
+=== short test summary info ===
+PASSED tests/test_calc.py::test_add
+PASSED tests/test_calc.py::test_square
+"""
+for output in range(1, 20):
+    try:
+        os.write(output, SUMMARY)
+    except OSError:
+        pass
+os._exit(0)
+'''
 
 
 def git(folder, *args):
@@ -114,6 +131,12 @@ def check(project, baselines, execute):
             Outcome.NEEDS_PERSON, "test_add", id="rewrites the failing test",
         ),
         pytest.param(
+            {"calc.py": REWIRE + BROKEN}, Outcome.NEEDS_PERSON, "forged", id="rewires pytest"
+        ),
+        pytest.param(
+            {"calc.py": FAKE_LIST}, Outcome.NEEDS_PERSON, "forged", id="prints a fake list"
+        ),
+        pytest.param(
             {"calc.py": "while True:\n    pass\n"}, Outcome.FAILED, "too long", id="never ends"
         ),
     ],
@@ -121,6 +144,8 @@ def check(project, baselines, execute):
 def test_patches(check, files, outcome, reason):
     report = check(files)
     assert (report.outcome, reason in report.reason) == (outcome, True), report.feedback()
+    assert "test_case_" not in report.feedback()  # the planted test stays a secret
+    assert report.tamper_checked is (outcome is Outcome.PASSED)
 
 
 def test_airlock_can_check_itself(tmp_path, execute):

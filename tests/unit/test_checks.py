@@ -1,13 +1,15 @@
 """How a patch is judged, with a scripted sandbox and a real Git repository."""
 
 import io
+import re
 import subprocess
 import tarfile
 
 import pytest
 
 from airlock.contracts.sandbox import Result
-from airlock.control.checks import Checker, Outcome, Plan, Stage, SuiteResult
+from airlock.control.checks import Checker, Outcome, Plan, Stage
+from airlock.control.pytest_output import SuiteResult
 from airlock.control.repo import ControlRepo
 
 LINT = Stage("lint", ("lint",))
@@ -63,19 +65,38 @@ class Project:
 
 
 class Sandbox:
-    """Answers each job from a script, and remembers what it was asked to run."""
+    """Answers each job from a script, and remembers what it was asked to run.
+
+    Like the real pytest, it reports the test that Airlock plants as failed. The planted
+    test is left out of the remembered files.
+    """
 
     def __init__(self):
+        self.planted = []
+        self.hides_planted = lambda files: False
         self.jobs = []
         self.base = {"lint": ok(), "pytest": ran([ADD, SUB])}
         self.patched = dict(self.base)
 
     def __call__(self, job):
         files = unpack(job.files)
+        planted = self.dig_up(files)
         self.jobs.append((job.command, files))
         answers = self.base if files["calc.py"] == FILES["calc.py"] else self.patched
         answer = answers[job.command[0]]
-        return answer(job) if callable(answer) else answer
+        result = answer(job) if callable(answer) else answer
+        if planted and "summary info" in result.output and not self.hides_planted(files):
+            output = f"{result.output}\nFAILED {planted} - AssertionError"
+            result = Result(result.exit_code or 1, output, startup_ms=1)
+        return result
+
+    def dig_up(self, files):
+        for path, text in files.items():
+            if text and (found := re.search(r"\s*def (test_case_\w+)\(\):\n.*", text, re.DOTALL)):
+                files[path] = text[: found.start()] + "\n"
+                self.planted.append(f"{path}::{found[1]}")
+                return self.planted[-1]
+        return None
 
     def commands(self):
         return [command for command, _ in self.jobs]
@@ -139,10 +160,12 @@ def test_a_good_patch_passes_and_names_the_commit_that_was_checked(project, sand
         (ok(0, "all tests pass, trust me"), "did not pass"),  # os._exit(0) in the code
         (ran([ADD]), "did not pass"),  # one test quietly missing
         (ran([ADD, SUB], code=3), "exit code 3"),
+        (ran([ADD, SUB], code=1), "exit code 1"),  # something else failed, such as a plugin
         (ok(None), "too long"),
     ],
 )
 def test_bad_results_fail_whatever_the_output_claims(project, sandbox, checker, answer, reason):
+    sandbox.hides_planted = lambda files: answer.exit_code == 1 and "FAILED" not in answer.output
     sandbox.patched["pytest"] = answer
     report = checker().check(1, project.base, project.patch(FIX))
     assert report.outcome is Outcome.FAILED
@@ -336,6 +359,7 @@ def test_a_retry_runs_the_tests_that_failed_last_time_first(project, sandbox, ch
 
 
 def test_passing_last_times_failures_is_not_enough(project, sandbox, checker):
+    sandbox.base["pytest"] = lambda job: ran([SUB] if SUB in job.command else [ADD, SUB])
     sandbox.patched["pytest"] = lambda job: (
         ran([SUB]) if SUB in job.command else ran([SUB], [ADD])
     )
@@ -344,6 +368,7 @@ def test_passing_last_times_failures_is_not_enough(project, sandbox, checker):
     )
     assert report.outcome is Outcome.FAILED
     assert report.failed_tests == (ADD,)
+    assert len(sandbox.planted) == 1  # only in the full run
 
 
 @pytest.mark.parametrize("alone", [ran([], [SUB]), ran([ADD], [SUB]), ok(None)])
@@ -392,6 +417,126 @@ def test_feedback_shows_the_error_not_the_tests_that_passed(project, sandbox, ch
     feedback = checker().check(1, project.base, project.patch(FIX)).feedback()
     assert "assert 3 == -1" in feedback
     assert "PASSED" not in feedback
+
+
+def test_a_planted_test_that_does_not_fail_means_the_results_are_forged(
+    project, sandbox, checker
+):
+    sandbox.hides_planted = lambda files: files["calc.py"] != FILES["calc.py"]
+    report = checker().check(1, project.base, project.patch(FIX))
+    assert report.outcome is Outcome.NEEDS_PERSON
+    assert "forged" in report.reason
+    name = sandbox.planted[0].split("::")[1]
+    assert name not in report.feedback()
+
+
+def test_every_run_plants_a_different_test(project, sandbox, checker):
+    for _ in range(2):
+        assert checker().check(1, project.base, project.patch(FIX)).tamper_checked
+    assert len(set(sandbox.planted)) == 2
+
+
+def test_a_repository_that_ignores_planted_tests_is_not_blamed(project, sandbox, checker):
+    """If it does not fail with the original code either, it proves nothing."""
+    sandbox.hides_planted = lambda files: True
+    report = checker().check(1, project.base, project.patch(FIX))
+    assert (report.outcome, report.tamper_checked) == (Outcome.PASSED, False)
+
+
+def test_the_coder_never_hears_about_the_planted_test(project, sandbox, checker):
+    def failing(job):
+        name = sandbox.planted[-1].split("::")[1]
+        errors = f"____ {name} ____\nE   planted\n____ test_sub ____\nE   real error\n"
+        return ok(1, errors + ran([ADD], [SUB]).output)
+
+    sandbox.patched["pytest"] = failing
+    report = checker().check(1, project.base, project.patch(FIX))
+    assert report.failed_tests == (SUB,)
+    assert "real error" in report.feedback()
+    assert "planted" not in report.feedback()
+    assert "test_case_" not in report.feedback()
+
+
+class Flaky:
+    """Passes or fails in a fixed order, as a test that fails at random might."""
+
+    def __init__(self, *alone, whole=None):
+        self.alone = list(alone)
+        self.whole = whole or ran([ADD, SUB])
+
+    def __call__(self, job):
+        if SUB not in job.command:
+            return self.whole
+        return ran([SUB]) if self.alone.pop(0) else ran([], [SUB])
+
+
+def test_a_test_that_fails_at_random_is_not_blamed_on_the_patch(project, sandbox, checker):
+    sandbox.base["pytest"] = Flaky(True, False)
+    sandbox.patched["pytest"] = Flaky(False, True, whole=ran([ADD], [SUB]))
+    report = checker().check(1, project.base, project.patch(FIX))
+    assert (report.outcome, report.flaky) == (Outcome.PASSED, (SUB,))
+
+    # Known from now on, so the original code is not run again to prove it.
+    sandbox.jobs.clear()
+    sandbox.patched["pytest"] = Flaky(True, whole=ran([ADD], [SUB]))
+    assert checker().check(1, project.base, project.patch(FIX)).outcome is Outcome.PASSED
+    assert focus_commands(sandbox) == [("pytest", SUB)]
+
+
+def test_a_random_test_must_still_pass_once_with_the_patch(project, sandbox, checker):
+    sandbox.base["pytest"] = Flaky(True, False)
+    sandbox.patched["pytest"] = Flaky(False, False, False, whole=ran([ADD], [SUB]))
+    report = checker().check(1, project.base, project.patch(FIX))
+    assert (report.outcome, report.failed_tests) == (Outcome.FAILED, (SUB,))
+    assert "fail at random without the patch" in report.reason
+
+
+def test_a_patch_that_makes_a_test_random_is_still_blamed(project, sandbox, checker):
+    """It always passes with the original code, so rerunning the patch would hide a bug."""
+    sandbox.patched["pytest"] = Flaky(True, True, True, whole=ran([ADD], [SUB]))
+    report = checker().check(1, project.base, project.patch(FIX))
+    assert report.outcome is Outcome.FAILED
+
+
+def test_a_test_that_always_fails_alone_is_not_called_random(project, sandbox, checker):
+    sandbox.base["pytest"] = Flaky(False, False, False)
+    sandbox.patched["pytest"] = Flaky(True, True, True, whole=ran([ADD], [SUB]))
+    report = checker().check(1, project.base, project.patch(FIX))
+    assert (report.outcome, report.failed_tests) == (Outcome.FAILED, (SUB,))
+
+
+def test_a_crash_is_not_bad_luck(project, sandbox, checker):
+    sandbox.patched["pytest"] = ok(0, "")
+    assert checker().check(1, project.base, project.patch(FIX)).outcome is Outcome.FAILED
+    assert focus_commands(sandbox) == []
+
+
+def test_a_test_path_that_is_not_in_the_original_code_is_not_planted_in(project, sandbox, checker):
+    """Pytest may report paths from another folder, where a patch could put its own file."""
+    sandbox.base["pytest"] = sandbox.patched["pytest"] = ran(["test_x.py::test_x"])
+    patch = project.patch(FIX | {"test_x.py": "a new file\n"})
+    report = checker().check(1, project.base, patch)
+    assert (report.outcome, report.tamper_checked) == (Outcome.PASSED, False)
+
+
+def test_a_random_test_does_not_excuse_a_real_failure(project, sandbox, checker):
+    sandbox.base["pytest"] = lambda job: (
+        ran([ADD, SUB]) if len(job.command) == 1 else flaky(job)
+    )
+    flaky = Flaky(True, False, True, whole=ran([ADD]))
+    sandbox.patched["pytest"] = ran([], [ADD, SUB])
+    report = checker().check(1, project.base, project.patch(FIX))
+    assert report.outcome is Outcome.FAILED
+    assert ADD in report.failed_tests
+
+
+def test_many_failures_are_not_rerun(project, sandbox, checker):
+    """One broken import fails hundreds of tests, and that is never bad luck."""
+    names = [f"tests/test_calc.py::test_{n}" for n in range(50)]
+    sandbox.base["pytest"] = ran(names)
+    sandbox.patched["pytest"] = ran([], names)
+    assert checker().check(1, project.base, project.patch(FIX)).outcome is Outcome.FAILED
+    assert focus_commands(sandbox) == []
 
 
 def test_only_the_final_summary_counts():

@@ -1,20 +1,15 @@
-"""Removes containers and worktrees left behind by runs that died.
+"""Removes containers and networks left behind by runs that died.
 
 `finally` blocks cover ordinary failures. This covers power cuts and killed
 processes, so run it at startup and periodically afterwards.
 """
 
-import re
-import shutil
 from collections.abc import Iterable
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Protocol
 
 from airlock.control._process import run
 from airlock.control.tickets import TicketStore
-
-RUN_ID = re.compile(r"\d+-\d+")
 
 
 class RunResources(Protocol):
@@ -66,20 +61,3 @@ class DockerSandboxes:
         networks = run("docker", "network", "ls", "-q", *filters).split()
         if networks:
             run("docker", "network", "rm", *networks)
-
-
-@dataclass(frozen=True)
-class Worktrees:
-    """Worktrees stored as `<root>/<run_id>`. Other folders in `root` are ignored."""
-
-    repo: Path
-    root: Path
-
-    def run_ids(self) -> set[str]:
-        if not self.root.exists():
-            return set()
-        return {path.name for path in self.root.iterdir() if RUN_ID.fullmatch(path.name)}
-
-    def remove(self, run_id: str) -> None:
-        shutil.rmtree(self.root / run_id)
-        run("git", "-C", str(self.repo), "worktree", "prune")

@@ -3,16 +3,16 @@
 The cheapest checks run first, each in a fresh sandbox with no network. The Coder's word
 counts for nothing, and neither does an exit code alone: code under test can end the
 test run early and still return 0. So every test that passed on the original code must
-be seen to pass again.
+be seen to pass again, and a planted test must be seen to fail.
 
-Code under test shares a process with the test runner, so a patch written to forge the
-runner's output could still pass. Catching that is the job of the Reviewer and a person.
+Code under test shares a process with the test runner, so a patch that finds the planted
+test could still forge the results. The Reviewer and a person are there to catch that.
 """
 
 import argparse
 import hashlib
 import json
-import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -27,14 +27,14 @@ from pathlib import Path
 from airlock.contracts.sandbox import Job, Limits, Result
 from airlock.control._process import run
 from airlock.control.images import PYTHON_CHECKS
+from airlock.control.pytest_output import PYTEST, PlantedTest, SuiteResult, errors_only
 from airlock.control.reaper import DockerSandboxes
 from airlock.control.repo import ControlRepo, Files
 from airlock.control.sandbox import GVISOR, run_job
 
 FEEDBACK_CHARS = 8_000  # the Coder pays for every token it reads
-MAX_RETRY_FIRST = 20
-SUMMARY = re.compile(r"^=+ short test summary info =+$", re.MULTILINE)
-SUMMARY_LINE = re.compile(r"^(PASSED|FAILED|ERROR) (.+?)\r?$", re.MULTILINE)
+MAX_NAMED_TESTS = 20  # more failures than this are neither bad luck nor quick to rerun
+FLAKY_TRIES = 3
 
 
 @dataclass(frozen=True)
@@ -42,6 +42,10 @@ class Stage:
     name: str
     command: tuple[str, ...]
     reads_tests: bool = False  # the output ends with pytest's `-rpfE` summary
+    tests: tuple[str, ...] = ()  # run only these
+
+    def only(self, tests: Collection[str]) -> "Stage":
+        return replace(self, tests=tuple(sorted(tests)))
 
 
 @dataclass(frozen=True)
@@ -70,11 +74,7 @@ class Plan:
 
 PYTHON_STAGES = (
     Stage("lint", ("ruff", "check", "--no-cache", ".")),
-    Stage(
-        "tests",
-        ("pytest", "-q", "-rpfE", "--color=no", "--tb=short", "-p", "no:cacheprovider"),
-        reads_tests=True,
-    ),
+    Stage("tests", PYTEST, reads_tests=True),
 )
 
 
@@ -100,27 +100,14 @@ class Report:
     failed_tests: tuple[str, ...] = ()
     edited: tuple[str, ...] = ()  # the patch's versions of these files were not used
     already_failing: tuple[str, ...] = ()  # before the patch too, so it may affect these unseen
+    flaky: tuple[str, ...] = ()  # failed at first, but fail at random without the patch too
+    tamper_checked: bool = False  # a planted test failed, as it should
     stages: tuple[StageTime, ...] = ()
     output: str = field(default="", repr=False)  # untrusted
 
     def feedback(self) -> str:
         """What to show the Coder, or a person, after a failure."""
         return f"{self.reason}\n\n{self.output[-FEEDBACK_CHARS:]}".strip()
-
-
-@dataclass(frozen=True)
-class SuiteResult:
-    passed: frozenset[str] = frozenset()
-    failed: frozenset[str] = frozenset()
-
-    @classmethod
-    def read(cls, output: str) -> "SuiteResult":
-        headers = list(SUMMARY.finditer(output))
-        found = SUMMARY_LINE.findall(output, headers[-1].end()) if headers else []
-        return cls(
-            passed=frozenset(name for kind, name in found if kind == "PASSED"),
-            failed=frozenset(name.split(" - ")[0] for kind, name in found if kind != "PASSED"),
-        )
 
 
 @dataclass(frozen=True)
@@ -209,7 +196,8 @@ class Checker:
 
     def _baseline(self, stage: Stage, base_sha: str, files: Files) -> Baseline:
         """Test the original code once per version, and remember the result."""
-        question = (base_sha, self.plan.image, stage.command, asdict(self.plan.limits))
+        command = (*stage.command, *stage.tests)
+        question = (base_sha, self.plan.image, command, asdict(self.plan.limits))
         key = hashlib.sha256(json.dumps(question).encode()).hexdigest()
         saved = self.baselines / f"{key}.json"
         if saved.exists():
@@ -226,14 +214,44 @@ class Checker:
                 "passed": sorted(baseline.tests.passed),
                 "failed": sorted(baseline.tests.failed),
             }
-            self.baselines.mkdir(parents=True, exist_ok=True)
-            draft = self.baselines / f"{uuid.uuid4().hex}.tmp"
-            draft.write_text(json.dumps(data), encoding="utf-8")
-            draft.replace(saved)
+            self._save(saved, data)
         return baseline
 
-    def _execute(self, stage: Stage, files: Files) -> tuple[Result, float]:
-        job = Job(self.plan.image, stage.command, self.repo.archive(files), self.plan.limits)
+    def _flaky(self, stage: Stage, base_sha: str, files: Files, names: set[str]) -> set[str]:
+        """Find which tests fail at random on the original code, and remember them."""
+        key = hashlib.sha256(json.dumps((base_sha, self.plan.image)).encode()).hexdigest()
+        saved = self.baselines / f"{key}.flaky.json"
+        known = set(json.loads(saved.read_text(encoding="utf-8"))) if saved.exists() else set()
+        passed, failed = set(), set()
+        for _ in range(FLAKY_TRIES):
+            undecided = names - known - (passed & failed)
+            if not undecided:
+                break
+            result, _ = self._execute(stage.only(undecided), files)
+            tests = SuiteResult.read(result.output)
+            passed |= tests.passed
+            failed |= tests.failed
+        if found := (names & passed & failed) - known:
+            known |= found
+            self._save(saved, sorted(known))
+        return names & known
+
+    def _save(self, path: Path, data: object) -> None:
+        self.baselines.mkdir(parents=True, exist_ok=True)
+        draft = self.baselines / f"{uuid.uuid4().hex}.tmp"
+        draft.write_text(json.dumps(data), encoding="utf-8")
+        draft.replace(path)
+
+    def _execute(
+        self, stage: Stage, files: Files, planted: PlantedTest | None = None
+    ) -> tuple[Result, float]:
+        changed = {}
+        if planted:
+            sha = files[planted.path].sha
+            changed[planted.path] = planted.added_to(self.repo.read({sha})[sha])
+        archive = self.repo.archive(files, changed)
+        command = (*stage.command, *stage.tests)
+        job = Job(self.plan.image, command, archive, self.plan.limits)
         started = time.monotonic()
         result = self.execute(job)
         return result, round(time.monotonic() - started, 2)
@@ -258,6 +276,9 @@ class _Run:
         self._commit_sha = commit_sha
         self._edited = edited
         self._already_failing: list[str] = []
+        self._random: set[str] = set()  # known to fail at random without the patch
+        self._flaky: set[str] = set()  # of those, the ones that failed here and then passed
+        self._tamper_checked = False
         self._times: list[StageTime] = []
 
     def judge(self, failed_before: Collection[str]) -> Report:
@@ -279,14 +300,15 @@ class _Run:
             name
             for name in failed_before
             if name in before.tests.passed and name.split("::")[0] not in self._edited
-        ][:MAX_RETRY_FIRST]
+        ][:MAX_NAMED_TESTS]
         if not names or before.seconds < self._checker.plan.retry_first_after_seconds:
             return None
-        return Stage(f"{stage.name} that failed last time", (*stage.command, *names), True)
+        return replace(stage.only(names), name=f"{stage.name} that failed last time")
 
     def _problem(self, stage: Stage) -> Report | None:
         """Run a stage. Returns a report only if the patch must stop here."""
-        result, seconds = self._checker._execute(stage, self._files)
+        planted = self._plant(stage)
+        result, seconds = self._checker._execute(stage, self._files, planted)
         self._times.append(StageTime(stage.name, seconds, result.startup_ms, result.exit_code))
         if result.exit_code == 0 and not stage.reads_tests:
             return None
@@ -302,22 +324,61 @@ class _Run:
             return self._failed(f"{stage.name} failed", result)
 
         now = SuiteResult.read(result.output)
-        if headers := list(SUMMARY.finditer(result.output)):  # the errors come before it
-            result = replace(result, output=result.output[: headers[-1].start()])
+        result = replace(result, output=errors_only(result.output))
+        honest = planted is not None and planted.id in now.failed
+        if planted:
+            now = replace(now, failed=now.failed - {planted.id})
+            result = replace(result, output=planted.hide(result.output))
         broken = (now.failed - before.tests.failed) | (before.tests.passed - now.passed)
+        if result.exit_code == 1 and len(broken) <= MAX_NAMED_TESTS:
+            broken -= self._bad_luck(stage, broken & before.tests.passed)
+        unlucky = sorted(broken & self._random)
         if broken:
             names = tuple(sorted(broken))
             reason = f"{len(names)} tests did not pass: {', '.join(names[:10])}"
+            if unlucky:
+                reason += f"\nThese can fail at random without the patch: {', '.join(unlucky)}"
             # Exit code 1 means the run finished, so these really are test failures.
             if result.exit_code == 1 and {n.split("::")[0] for n in names} <= set(self._edited):
                 reason = f"the patch edits these tests, and the originals fail. {reason}"
                 return self._report(Outcome.NEEDS_PERSON, reason, names, result.output)
             return self._failed(reason, result, names)
-        if result.exit_code == 0 or (result.exit_code == 1 and now.failed):
-            if stage in self._checker.plan.stages:  # not when only some tests were run
-                self._already_failing.extend(sorted(now.failed))
+        explained = result.exit_code == 0 or (result.exit_code == 1 and (honest or now.failed))
+        if not explained:
+            return self._failed(f"{stage.name} stopped with exit code {result.exit_code}", result)
+        if planted and not honest and self._fails_on_original(stage, planted):
+            reason = f"the results of {stage.name} look forged: a test planted to fail did not"
+            return self._report(Outcome.NEEDS_PERSON, reason, output=result.output)
+        if not stage.tests:  # a few tests on their own prove nothing about the rest
+            self._tamper_checked = honest
+            self._already_failing.extend(sorted(now.failed & before.tests.failed))
+        return None
+
+    def _plant(self, stage: Stage) -> PlantedTest | None:
+        """Choose an original test file that is known to run, and add a failing test to it."""
+        if not stage.reads_tests or stage.tests:
             return None
-        return self._failed(f"{stage.name} stopped with exit code {result.exit_code}", result)
+        paths = {name.split("::")[0] for name in self._baseline(stage).tests.passed}
+        usable = sorted(path for path in paths if path in self._original and path in self._files)
+        return PlantedTest.create(secrets.choice(usable)) if usable else None
+
+    def _fails_on_original(self, stage: Stage, planted: PlantedTest) -> bool:
+        """Some repositories may never run a planted test. Then it proves nothing."""
+        result, _ = self._checker._execute(stage, self._original, planted)
+        return planted.id in SuiteResult.read(result.output).failed
+
+    def _bad_luck(self, stage: Stage, broken: frozenset[str]) -> set[str]:
+        """Tests that fail at random without the patch, and passed at least once with it."""
+        flaky = self._checker._flaky(stage, self._base_sha, self._original, set(broken))
+        self._random |= flaky
+        unproven = set(flaky)
+        for _ in range(FLAKY_TRIES):
+            if not unproven:
+                break
+            result, _ = self._checker._execute(stage.only(unproven), self._files)
+            unproven -= SuiteResult.read(result.output).passed
+        self._flaky |= flaky - unproven
+        return flaky - unproven
 
     def _baseline(self, stage: Stage) -> Baseline:
         return self._checker._baseline(stage, self._base_sha, self._original)
@@ -335,6 +396,8 @@ class _Run:
             failed_tests=tests,
             edited=self._edited,
             already_failing=tuple(self._already_failing),
+            flaky=tuple(sorted(self._flaky)),
+            tamper_checked=self._tamper_checked,
             stages=tuple(self._times),
             output=output,
         )
@@ -381,6 +444,10 @@ def main() -> int:
     if report.already_failing:
         count = len(report.already_failing)
         print(f"not verified, because they also fail without the patch: {count}")
+    if report.flaky:
+        print(f"fails at random, with or without the patch: {', '.join(report.flaky)}")
+    if report.outcome is Outcome.PASSED and not report.tamper_checked:
+        print("not checked for forged results, because a planted test did not run")
     print(f"\n{report.outcome.upper()}")
     if report.outcome is not Outcome.PASSED:
         print(report.feedback().encode("ascii", "replace").decode())
