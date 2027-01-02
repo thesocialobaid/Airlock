@@ -53,7 +53,9 @@ flowchart TD
     lint -->|"yes"| retry{"Last time's failures<br/>pass now?"}
     retry -->|"no"| coder
     retry -->|"yes, or first try"| full{"Every test that<br/>passed before<br/>passes again?"}
-    full -->|"yes"| review(["Reviewer"])
+    full -->|"yes"| honest{"Did the planted<br/>test fail?"}
+    honest -->|"yes"| review(["Reviewer"])
+    honest -->|"no: forged results"| person
     full -->|"no"| coder
     full -->|"only tests it edited fail"| person
 ```

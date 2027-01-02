@@ -88,6 +88,7 @@ Issue text, repository code and model output are all treated as untrusted input.
 | **A second kernel** | Sandboxes [require gVisor](docs/adr/0003-require-gvisor.md), so untrusted code never talks directly to the host's kernel |
 | **Nothing shared with the host** | Files are [copied in, not mounted](docs/adr/0002-copy-files-into-the-sandbox.md), so a run cannot change or plant files on the host |
 | **Original tests and settings** | A patch is checked with the tests and configuration from before it, so the agent cannot weaken its own exam |
+| **Planted test** | Every run includes a hidden test that must fail. If it doesn't, the results were forged and a person is called |
 | **CPU, memory and time limits** | Contains runaway processes |
 | **Policy checked before launch** | The runner refuses to start a container that is missing any of these controls, so one configuration change can't switch them off |
 | **CI without secrets** | Pull requests run agent-written code on GitHub, outside the sandbox, so the [workflow](.github/workflows/ci.yml) has no secrets and read-only access |

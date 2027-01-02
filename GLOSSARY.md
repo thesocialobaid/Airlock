@@ -30,6 +30,10 @@
 
 **Baseline**: How the checks went on the original code. A patch is compared with it.
 
+**Planted test**: A test that Airlock adds and that must fail. If it doesn't, the results were forged.
+
+**Flaky test**: One that fails at random, even on the original code.
+
 **Attempt**: The number of times a ticket has been claimed. It only ever rises, so a higher attempt always replaces a lower one.
 
 **Run**: Everything done under one claim. It is identified by its ticket and attempt.
