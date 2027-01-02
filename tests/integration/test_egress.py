@@ -12,6 +12,7 @@ import pytest
 from airlock.contracts.sandbox import Job, Limits
 from airlock.control import egress
 from airlock.control.egress import Egress, open_route
+from airlock.control.images import EGRESS_PROXY
 from airlock.control.reaper import DockerSandboxes
 from airlock.control.sandbox import UnsafeSandbox, run_job
 
@@ -49,9 +50,9 @@ def docker(*args):
 @pytest.fixture(scope="module")
 def api():
     """A fake model API with a normal network connection, as the real one would have."""
-    egress.build_image()
+    EGRESS_PROXY.build()
     name = f"airlock-test-api-{uuid.uuid4().hex[:8]}"
-    docker("run", "-d", "--name", name, egress.image(), "python", "-c", FAKE_API)
+    docker("run", "-d", "--name", name, EGRESS_PROXY.tag, "python", "-c", FAKE_API)
     try:
         show = "{{.NetworkSettings.Networks.bridge.IPAddress}}"
         yield name, docker("inspect", name, "--format", show) + ":9000"

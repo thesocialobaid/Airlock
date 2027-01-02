@@ -30,7 +30,7 @@ flowchart TB
     subgraph execution["EXECUTION PLANE · untrusted · disposable sandboxes"]
         direction LR
         coder["<b>Coder agent</b><br/>writes the patch"]
-        checks["<b>Tests and lint</b><br/>exit code decides"]
+        checks["<b>Tests and lint</b><br/>evidence decides"]
         reviewer["<b>Reviewer agent</b><br/>clean context"]
         coder --> checks -->|"pass"| reviewer
         checks -.->|"fail"| coder
@@ -65,7 +65,7 @@ Dotted arrows are retries. The orchestrator counts them and stops the run at the
 1. **Claim.** A worker takes a lease on the ticket, which expires unless the worker keeps renewing it.
 2. **Isolate.** The orchestrator starts a fresh container with its own copy of the repository, resource limits and scoped token.
 3. **Code.** The Coder agent reads the issue and the repo's rules, then writes a patch.
-4. **Verify.** Tests and lint run in the sandbox. The exit code decides the result, not the agent's account of it.
+4. **Verify.** Tests and lint run in a fresh sandbox. The result is [judged by evidence](docs/adr/0005-evidence-not-exit-codes.md), not by the agent's account of it: every test that passed before must be seen to pass again.
 5. **Review.** A separate Reviewer agent audits the raw diff against the acceptance criteria and security rules.
 6. **Deliver.** The control plane opens the pull request. A human makes the merge decision.
 7. **Clean up.** The container is removed and the ticket is released. If the run was killed before it could clean up, its lease expires and the reaper removes what it left behind.
@@ -87,6 +87,7 @@ Issue text, repository code and model output are all treated as untrusted input.
 | **Scoped tokens injected at runtime** | Limits what a leaked token can do, and keeps secrets out of container images |
 | **A second kernel** | Sandboxes [require gVisor](docs/adr/0003-require-gvisor.md), so untrusted code never talks directly to the host's kernel |
 | **Nothing shared with the host** | Files are [copied in, not mounted](docs/adr/0002-copy-files-into-the-sandbox.md), so a run cannot change or plant files on the host |
+| **Original tests and settings** | A patch is checked with the tests and configuration from before it, so the agent cannot weaken its own exam |
 | **CPU, memory and time limits** | Contains runaway processes |
 | **Policy checked before launch** | The runner refuses to start a container that is missing any of these controls, so one configuration change can't switch them off |
 | **CI without secrets** | Pull requests run agent-written code on GitHub, outside the sandbox, so the [workflow](.github/workflows/ci.yml) has no secrets and read-only access |
@@ -163,7 +164,7 @@ Requires Python 3.12 or later.
 python -m venv .venv
 source .venv/bin/activate    # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
-python -m airlock.control.egress    # build the proxy image (needs Docker)
+python -m airlock.control.images    # build the container images (needs Docker)
 pytest
 ruff check .
 ```
@@ -177,7 +178,8 @@ ruff check .
 - [x] Ticket claiming, crash recovery and idempotent publishing logic
 - [x] Trusted ticket intake from GitHub issues
 - [x] Egress proxy: one allowed API call, a token budget, and a key the sandbox never sees
-- [ ] Coder agent and deterministic checks
+- [x] Deterministic checks: lint and tests on each patch, compared with the original code
+- [ ] Coder agent
 - [ ] Reviewer agent with a clean context
 - [ ] GitHub pull request client, and escalation as a draft PR
 - [ ] Run telemetry and outcome-based alerts
