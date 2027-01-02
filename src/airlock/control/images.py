@@ -43,8 +43,12 @@ PYTHON_CHECKS = Image(
     "airlock-checks-python",
     (DOCKER / "checks-python" / "Dockerfile", DOCKER / "checks-python" / "requirements.txt"),
 )
+SECRET_SCAN = Image(
+    "airlock-secret-scan",
+    (DOCKER / "secret-scan" / "Dockerfile", DOCKER / "secret-scan" / "gitleaks.toml"),
+)
 
 if __name__ == "__main__":
-    for image in (EGRESS_PROXY, PYTHON_CHECKS):
+    for image in (EGRESS_PROXY, PYTHON_CHECKS, SECRET_SCAN):
         image.build()
         print(f"built {image.tag}")

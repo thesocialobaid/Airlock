@@ -26,6 +26,10 @@
 
 **Route**: One run's private network and its egress proxy.
 
+**Patch check**: Deciding whether a patch is safe to push, by reading it. Whether it works is a separate question.
+
+**Safe commit**: One exact commit that passed the patch check. Nothing else can be pushed.
+
 **Plan**: How to check one repository: its image, commands and limits. It comes from Airlock's settings, never from the patch.
 
 **Baseline**: How the checks went on the original code. A patch is compared with it.

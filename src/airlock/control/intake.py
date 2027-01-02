@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Protocol
 
 from airlock.control._process import run
+from airlock.control.characters import is_invisible
 from airlock.control.tickets import TicketStore
 
 APPROVED = "airlock-approved"
@@ -110,13 +111,8 @@ def _suspicion(text: str) -> str | None:
 
 def _visible(text: str) -> str:
     """Drop characters that a model reads but a person cannot see."""
-    return "".join(c for c in text if c in "\n\t" or not _invisible(c))
+    return "".join(c for c in text if c in "\n\t" or not is_invisible(c))
 
-
-def _invisible(char: str) -> bool:
-    variation_selector = "\ufe00" <= char <= "\ufe0f" or "\U000e0100" <= char <= "\U000e01ef"
-    blank_letter = char in "\u115f\u1160\u3164\uffa0\u034f"
-    return variation_selector or blank_letter or unicodedata.category(char) in ("Cc", "Cf", "Co")
 
 
 # One request returns the text, edit times and labels together, so an edit cannot slip

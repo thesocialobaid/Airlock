@@ -6,6 +6,7 @@ import subprocess
 import tarfile
 
 import pytest
+from sample_project import FILES, Project, new_file
 
 from airlock.contracts.sandbox import Result
 from airlock.control.checks import Checker, Outcome, Plan, Stage
@@ -15,53 +16,6 @@ from airlock.control.repo import ControlRepo
 LINT = Stage("lint", ("lint",))
 TESTS = Stage("tests", ("pytest",), reads_tests=True)
 ADD, SUB = "tests/test_calc.py::test_add", "tests/test_calc.py::test_sub"
-FILES = {
-    "calc.py": "def add(a, b):\n    return a - b\n",
-    "tests/test_calc.py": "original tests\n",
-    "pyproject.toml": "original settings\n",
-}
-
-
-def git(folder, *args, stdin=None):
-    who = ("-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false")
-    done = subprocess.run(  # noqa: S603
-        ["git", "-C", str(folder), *who, *args],  # noqa: S607
-        check=True, capture_output=True, input=stdin,
-    )  # fmt: skip
-    return done.stdout
-
-
-class Project:
-    """A repository on disk, and the patches someone might write for it."""
-
-    def __init__(self, folder):
-        self.folder = folder
-        folder.mkdir()
-        git(folder, "init", "-q")
-        self.write(FILES)
-        self.base = self.commit()
-        self.repo = ControlRepo(folder / ".git", remote="unused")
-
-    def write(self, files):
-        for name, text in files.items():
-            path = self.folder / name
-            if text is None:
-                path.unlink()
-                continue
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(text.encode())
-
-    def commit(self):
-        git(self.folder, "add", "-A")
-        git(self.folder, "commit", "-q", "-m", "x")
-        return git(self.folder, "rev-parse", "HEAD").decode().strip()
-
-    def patch(self, files):
-        self.write(files)
-        git(self.folder, "add", "-A")
-        patch = git(self.folder, "diff", "--cached", "--binary", self.base)
-        git(self.folder, "reset", "-q", "--hard", self.base)
-        return patch
 
 
 class Sandbox:
@@ -223,11 +177,11 @@ def test_problems_that_were_already_there_are_not_blamed_on_the_patch(project, s
     assert report.failed_tests == (ADD,)
 
 
-@pytest.mark.parametrize("broken", [ok(None), ran([ADD], code=2), ran([], [ADD]), ok(0)])
+@pytest.mark.parametrize("broken", [ok(None, "why"), ok(2, "why"), ok(0, "why")])
 def test_a_repository_whose_tests_cannot_run_goes_to_a_person(project, sandbox, checker, broken):
     """Checked before the Coder starts, so no model call is wasted on it."""
     sandbox.base["pytest"] = broken
-    assert checker().prepare(project.base)
+    assert "why" in checker().prepare(project.base)
     report = checker().check(1, project.base, project.patch(FIX))
     assert report.outcome is Outcome.NEEDS_PERSON
     sandbox.base["pytest"] = ran([ADD])
@@ -270,13 +224,6 @@ def test_replacing_a_test_with_a_folder_does_not_remove_it(project, sandbox, che
     patch = project.patch(FIX | {"tests/test_calc.py/x.txt": "in the way\n"})
     checker().check(1, project.base, patch)
     assert sandbox.jobs[-1][1] == FILES | FIX
-
-
-def new_file(path, mode, line):
-    return (
-        f"diff --git a/{path} b/{path}\nnew file mode {mode}\n--- /dev/null\n+++ b/{path}\n"
-        f"@@ -0,0 +1 @@\n+{line}\n"
-    )
 
 
 def test_unusual_files_arrive_as_they_are(project, checker):
@@ -545,3 +492,9 @@ def test_only_the_final_summary_counts():
     found = SuiteResult.read(output)
     assert found.passed == {"a::b[c d]"}
     assert found.failed == {"a::e[1]", "z.py"}
+
+
+@pytest.mark.parametrize("broken", [ran([ADD], code=2), ran([], [ADD])])
+def test_an_unfinished_or_hopeless_test_run_is_not_a_baseline(project, sandbox, checker, broken):
+    sandbox.base["pytest"] = broken
+    assert checker().prepare(project.base)

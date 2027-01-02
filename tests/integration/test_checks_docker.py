@@ -149,13 +149,11 @@ def test_patches(check, files, outcome, reason):
 
 
 def test_airlock_can_check_itself(tmp_path, execute):
-    """A real repository: the unit tests of this project, run inside a sandbox."""
+    """A real repository: this one. Its tests that need Docker fail, as they do without it."""
     git(tmp_path, "clone", "-q", "--bare", str(AIRLOCK), "airlock.git")
     repo = ControlRepo(tmp_path / "airlock.git", remote="")
     base = git(tmp_path / "airlock.git", "rev-parse", "HEAD").decode().strip()
-    lint, tests = PYTHON_STAGES
-    tests = type(tests)("unit tests", (*tests.command, "tests/unit"), reads_tests=True)
     limits = Limits(memory_mb=1024, disk_mb=256, cpus=2, processes=256, timeout_seconds=240)
-    plan = Plan(PYTHON_CHECKS.tag, (lint, tests), limits)
+    plan = Plan(PYTHON_CHECKS.tag, PYTHON_STAGES, limits)
     problem = Checker(repo, plan, tmp_path / "baselines", execute).prepare(base)
     assert problem is None

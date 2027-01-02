@@ -6,12 +6,13 @@ import pytest
 from conftest import git, patch
 
 from airlock.control.publish import ControlRepo, publish
-from airlock.control.tickets import LeaseLost, State, Work
+from airlock.control.tickets import LeaseLost, State, UnsafeCommit, Work
 
 
 def approve(store, repo, claim, text):
     base = repo.remote_head("main")
     commit = repo.commit_patch(base, patch(text), claim.ticket_id)
+    store.mark_safe(claim, commit)
     claim = store.checks_passed(claim, Work(base, patch(text), commit))
     return store.review_passed(claim, commit)
 
@@ -114,6 +115,32 @@ def test_unreviewed_work_is_not_published(store, repo, prs):
     with pytest.raises(ValueError, match="review"):
         send(store, repo, prs, store.claim())
     assert prs.created == []
+
+
+def test_a_commit_that_was_not_checked_never_leaves_this_machine(store, repo, prs):
+    """Even after passing tests and review."""
+    store.add(1, "Title", "Body")
+    claim = store.claim()
+    base = repo.remote_head("main")
+    commit = repo.commit_patch(base, patch("hello"), 1)
+    store.mark_safe(claim, repo.commit_patch(base, patch("something else"), 1))
+    claim = store.checks_passed(claim, Work(base, patch("hello"), commit))
+    claim = store.review_passed(claim, commit)
+    with pytest.raises(UnsafeCommit):
+        send(store, repo, prs, claim)
+    assert repo.remote_head("airlock/ticket-1") is None
+    assert prs.created == []
+
+
+def test_a_replaced_worker_cannot_mark_a_commit_as_safe(store, clock):
+    store.add(1, "Title", "Body")
+    late = store.claim()
+    clock.now += 60
+    store.claim()
+    with pytest.raises(LeaseLost):
+        store.mark_safe(late, "a" * 40)
+    with pytest.raises(UnsafeCommit):
+        store.require_safe("a" * 40)
 
 
 def test_a_persistent_push_failure_is_raised(store, repo, prs, remote):

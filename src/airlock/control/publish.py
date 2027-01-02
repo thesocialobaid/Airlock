@@ -54,6 +54,8 @@ def publish(
 def _move_branch(
     store: TicketStore, repo: ControlRepo, claim: Claim, branch: str, commit_sha: str
 ) -> None:
+    """The only place that pushes, so nothing unsafe gets out, not even as a draft."""
+    store.require_safe(commit_sha)
     for tries_left in reversed(range(PUSH_TRIES)):
         head = repo.remote_head(branch)  # must be read before the lease is checked
         store.check(claim)

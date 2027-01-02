@@ -2,6 +2,7 @@
 
 import io
 import os
+import subprocess
 import tarfile
 import tempfile
 from collections.abc import Mapping
@@ -10,7 +11,13 @@ from pathlib import Path
 
 from airlock.control._process import run_bytes
 
-SYMLINK, EXECUTABLE = "120000", "100755"
+REGULAR, EXECUTABLE, SYMLINK = "100644", "100755", "120000"
+SUBMODULE = "160000"
+NOTHING = "0" * 40  # how Git writes that a path did not exist
+
+
+class BadPatch(Exception):
+    """The patch does not apply. The message is Git's, and may quote the patch."""
 
 
 @dataclass(frozen=True)
@@ -21,6 +28,22 @@ class File:
 
 
 Files = dict[str, File]
+
+
+@dataclass(frozen=True)
+class Change:
+    """One path that differs between two commits. None means it did not exist."""
+
+    path: str
+    old_mode: str | None
+    new_mode: str | None
+    old_sha: str | None
+    new_sha: str | None
+
+    @property
+    def is_file(self) -> bool:
+        """Whether both sides have contents to read, which a submodule does not."""
+        return SUBMODULE not in (self.old_mode, self.new_mode)
 
 
 @dataclass(frozen=True)
@@ -40,7 +63,10 @@ class ControlRepo:
                 env[f"GIT_{role}_EMAIL"] = "airlock@localhost"
                 env[f"GIT_{role}_DATE"] = date
             self._git("read-tree", base_sha, env=env)
-            self._git("apply", "--cached", "--whitespace=nowarn", "-", stdin=patch, env=env)
+            try:
+                self._git("apply", "--cached", "--whitespace=nowarn", "-", stdin=patch, env=env)
+            except subprocess.CalledProcessError as error:
+                raise BadPatch(error.stderr.decode(errors="replace")) from None
             tree = self._git("write-tree", env=env)
             message = f"Resolve ticket #{ticket_id}"
             return self._git("commit-tree", tree, "-p", base_sha, "-m", message, env=env)
@@ -56,18 +82,38 @@ class ControlRepo:
                 files[path.decode(errors="surrogateescape")] = File(mode, sha, int(size))
         return files
 
+    def changes(self, old_sha: str, new_sha: str) -> list[Change]:
+        """List every path that differs. A renamed file counts as removed and added."""
+        listing = self._git_bytes("diff-tree", "-r", "-z", "--no-renames", old_sha, new_sha)
+        parts = listing.split(b"\0")[:-1]
+        found = []
+        for details, path in zip(parts[::2], parts[1::2], strict=True):
+            old_mode, new_mode, old, new, _ = details.decode().removeprefix(":").split()
+            found.append(
+                Change(
+                    path.decode(errors="surrogateescape"),
+                    old_mode=old_mode if old != NOTHING else None,
+                    new_mode=new_mode if new != NOTHING else None,
+                    old_sha=old if old != NOTHING else None,
+                    new_sha=new if new != NOTHING else None,
+                )
+            )
+        return found
+
     def archive(self, files: Files, changed: Mapping[str, bytes] | None = None) -> bytes:
-        """Pack files as a tar archive, with new contents for those in `changed`.
+        """Pack files as a tar archive, replacing or adding those in `changed`.
 
         `git archive` is not used, because a patch can add a .gitattributes file that
         makes it leave things out.
         """
+        changed = changed or {}
         contents = self.read({file.sha for file in files.values()})
+        files = files | {path: File(REGULAR, "", 0) for path in changed if path not in files}
         archive = io.BytesIO()
         with tarfile.open(fileobj=archive, mode="w", format=tarfile.GNU_FORMAT) as tar:
             for path, file in sorted(files.items()):
                 entry = tarfile.TarInfo(path)
-                data = (changed or {}).get(path, contents[file.sha])
+                data = changed[path] if path in changed else contents[file.sha]
                 if file.mode == SYMLINK:
                     entry.type = tarfile.SYMTYPE
                     entry.linkname = data.decode(errors="surrogateescape")
@@ -77,6 +123,11 @@ class ControlRepo:
                 entry.mode = 0o755 if file.mode == EXECUTABLE else 0o644
                 tar.addfile(entry, io.BytesIO(data))
         return archive.getvalue()
+
+    def sizes(self, shas: set[str]) -> dict[str, int]:
+        wanted = "".join(f"{sha}\n" for sha in shas).encode()
+        listing = self._git("cat-file", "--batch-check", stdin=wanted)
+        return {sha: int(size) for sha, _, size in map(str.split, listing.splitlines())}
 
     def read(self, shas: set[str]) -> dict[str, bytes]:
         wanted = sorted(shas)

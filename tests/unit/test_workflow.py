@@ -49,6 +49,7 @@ def test_mock_tickets_reach_the_right_outcome(store, repo, prs, clock):
         if outcome == "tests fail":
             store.fail(claim, outcome, work)
             continue
+        store.mark_safe(claim, work.commit_sha)
         claim = store.checks_passed(claim, work)
         if outcome == "rejected":
             store.fail(claim, outcome)

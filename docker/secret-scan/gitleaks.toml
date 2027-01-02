@@ -1,0 +1,12 @@
+# Which secrets to look for. This starts from the more than 200 formats that come with
+# Gitleaks: https://github.com/gitleaks/gitleaks/blob/v8.30.1/config/gitleaks.toml
+#
+# To add your own company's format, copy this example, then rebuild the image:
+#
+#   [[rules]]
+#   id = "acme-token"
+#   regex = '''acme_[a-z0-9]{32}'''
+#   keywords = ["acme_"]
+
+[extend]
+useDefault = true

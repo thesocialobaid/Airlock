@@ -65,7 +65,7 @@ Dotted arrows are retries. The orchestrator counts them and stops the run at the
 1. **Claim.** A worker takes a lease on the ticket, which expires unless the worker keeps renewing it.
 2. **Isolate.** The orchestrator starts a fresh container with its own copy of the repository, resource limits and scoped token.
 3. **Code.** The Coder agent reads the issue and the repo's rules, then writes a patch.
-4. **Verify.** Tests and lint run in a fresh sandbox. The result is [judged by evidence](docs/adr/0005-evidence-not-exit-codes.md), not by the agent's account of it: every test that passed before must be seen to pass again.
+4. **Verify.** The patch is first [checked for secrets and risky changes](docs/adr/0006-check-before-pushing.md), such as edited workflows. Then tests and lint run in a fresh sandbox. The result is [judged by evidence](docs/adr/0005-evidence-not-exit-codes.md), not by the agent's account of it: every test that passed before must be seen to pass again.
 5. **Review.** A separate Reviewer agent audits the raw diff against the acceptance criteria and security rules.
 6. **Deliver.** The control plane opens the pull request. A human makes the merge decision.
 7. **Clean up.** The container is removed and the ticket is released. If the run was killed before it could clean up, its lease expires and the reaper removes what it left behind.
@@ -87,6 +87,7 @@ Issue text, repository code and model output are all treated as untrusted input.
 | **Scoped tokens injected at runtime** | Limits what a leaked token can do, and keeps secrets out of container images |
 | **A second kernel** | Sandboxes [require gVisor](docs/adr/0003-require-gvisor.md), so untrusted code never talks directly to the host's kernel |
 | **Nothing shared with the host** | Files are [copied in, not mounted](docs/adr/0002-copy-files-into-the-sandbox.md), so a run cannot change or plant files on the host |
+| **Patch check before any push** | Patches with secrets are never pushed, not even as a draft. Changes to workflows, dependencies and other sensitive files go to a person |
 | **Original tests and settings** | A patch is checked with the tests and configuration from before it, so the agent cannot weaken its own exam |
 | **Planted test** | Every run includes a hidden test that must fail. If it doesn't, the results were forged and a person is called |
 | **CPU, memory and time limits** | Contains runaway processes |
@@ -180,6 +181,7 @@ ruff check .
 - [x] Trusted ticket intake from GitHub issues
 - [x] Egress proxy: one allowed API call, a token budget, and a key the sandbox never sees
 - [x] Deterministic checks: lint and tests on each patch, compared with the original code
+- [x] Patch check: only commits without secrets or risky changes can be pushed
 - [ ] Coder agent
 - [ ] Reviewer agent with a clean context
 - [ ] GitHub pull request client, and escalation as a draft PR
