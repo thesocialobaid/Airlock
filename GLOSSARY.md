@@ -26,6 +26,10 @@
 
 **Route**: One run's private network and its egress proxy.
 
+**Plan**: How to check one repository: its image, commands and limits. It comes from Airlock's settings, never from the patch.
+
+**Baseline**: How the checks went on the original code. A patch is compared with it.
+
 **Attempt**: The number of times a ticket has been claimed. It only ever rises, so a higher attempt always replaces a lower one.
 
 **Run**: Everything done under one claim. It is identified by its ticket and attempt.

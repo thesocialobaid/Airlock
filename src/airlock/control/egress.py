@@ -4,30 +4,23 @@ Each run gets a private network with no internet access and no route to the host
 only other member is a proxy, which decides what may pass (see `airlock.proxy.server`).
 """
 
-import hashlib
-import io
 import json
 import logging
 import subprocess
-import tarfile
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from airlock.contracts.sandbox import Limits
 from airlock.control._process import run
+from airlock.control.images import EGRESS_PROXY
 from airlock.control.reaper import DockerSandboxes
 from airlock.control.sandbox import GVISOR, create_flags
 
 # The one place the proxy may send requests. Changing it needs a code review.
 MODEL_API = "https://api.anthropic.com"
 
-IMAGE_FILES = (
-    Path(__file__).parents[3] / "docker" / "egress-proxy" / "Dockerfile",
-    Path(__file__).parents[1] / "proxy" / "server.py",
-)
 PROXY_LIMITS = Limits(memory_mb=256, disk_mb=16, cpus=1, processes=128)
 FOLDER = "/workspace"
 ISOLATED = "com.docker.network.bridge.gateway_mode_ipv4"
@@ -121,7 +114,7 @@ def open_route(
 
         flags = create_flags(PROXY_LIMITS, labels, runtime, network="bridge")
         command = ("python", "/app/server.py", str(lifetime_seconds), FOLDER)
-        run("docker", "create", "--name", name, *flags, image(), *command)
+        run("docker", "create", "--name", name, *flags, EGRESS_PROXY.tag, *command)
         run("docker", "network", "connect", name, name)
         run("docker", "start", name)
         settings = {
@@ -142,27 +135,3 @@ def open_route(
                 run("docker", *command)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
                 log.warning("could not remove %s, leaving it to the reaper: %s", name, error)
-
-
-def image() -> str:
-    """Name the image after its contents, so an outdated proxy can never be used."""
-    contents = b"".join(path.read_bytes() for path in IMAGE_FILES)
-    return f"airlock-egress:{hashlib.sha256(contents).hexdigest()[:12]}"
-
-
-def build_image() -> None:
-    """Build the proxy image. Run this after installing or updating Airlock."""
-    # Sent through a pipe, because Docker cannot read files that OneDrive manages.
-    files = io.BytesIO()
-    with tarfile.open(fileobj=files, mode="w") as tar:
-        for path in IMAGE_FILES:
-            entry = tarfile.TarInfo(path.name)
-            entry.size = path.stat().st_size
-            entry.mode = 0o644
-            tar.addfile(entry, io.BytesIO(path.read_bytes()))
-    run("docker", "build", "-q", "-t", image(), "-", stdin=files.getvalue())
-
-
-if __name__ == "__main__":
-    build_image()
-    print(f"built {image()}")

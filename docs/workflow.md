@@ -12,7 +12,7 @@ flowchart TD
     ready["READY<br/>waiting for a worker"]:::built
 
     ready -->|"claim: attempt + 1, lease starts"| coder["Coder writes a patch<br/>in the sandbox"]:::todo
-    coder --> tests{"Tests and lint<br/>pass?"}:::todo
+    coder --> tests{"Tests and lint<br/>pass?"}:::built
     tests -->|"yes: patch saved"| checks["CHECKS_PASSED"]:::built
     tests -->|"no: failed patch kept"| ready
     checks --> review{"Reviewer<br/>approves?"}:::todo
@@ -39,6 +39,33 @@ flowchart TD
 The Coder receives the text as GitHub displays it, so HTML comments and invisible characters are left out. Formatting such as code fences is lost too.
 
 Check a repository with `python -m airlock.control.intake owner/name`. It reads GitHub through the `gh` command and prints which issues were queued or held.
+
+## How a patch is checked
+
+```mermaid
+flowchart TD
+    original["Test the original code<br/>once per version"] -->|"its tests cannot run,<br/>or it is too big"| person(["A person"])
+    original --> applies{"Applies, and<br/>not too big?"}
+    applies -->|"no"| coder(["Back to the Coder"])
+    applies -->|"yes"| restore["Put back original<br/>tests and settings"]
+    restore --> lint{"Lint passes?"}
+    lint -->|"no"| coder
+    lint -->|"yes"| retry{"Last time's failures<br/>pass now?"}
+    retry -->|"no"| coder
+    retry -->|"yes, or first try"| full{"Every test that<br/>passed before<br/>passes again?"}
+    full -->|"yes"| review(["Reviewer"])
+    full -->|"no"| coder
+    full -->|"only tests it edited fail"| person
+```
+
+Try it on any Python repository whose tests need only pytest and Git. `runc` is for development machines without gVisor, and only for code you trust:
+
+```bash
+python -m airlock.control.images
+python -m airlock.control.checks my.patch --repo path/to/repo --runtime runc
+```
+
+The [decision record](adr/0005-evidence-not-exit-codes.md) explains the rules.
 
 ## When a worker crashes
 
