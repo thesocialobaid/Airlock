@@ -79,7 +79,12 @@ CREATE TABLE IF NOT EXISTS tickets (
     outcome_url TEXT
 ) STRICT
 """
+SAFE_COMMITS = "CREATE TABLE IF NOT EXISTS safe_commits (commit_sha TEXT PRIMARY KEY) STRICT"
 UNFINISHED = "state NOT IN ('delivered', 'escalated')"
+
+
+class UnsafeCommit(Exception):
+    """This commit has not passed the patch check, so it must not leave this machine."""
 
 
 class TicketStore:
@@ -99,6 +104,7 @@ class TicketStore:
         self._db = sqlite3.connect(path, timeout=30, isolation_level=None)
         self._db.execute("PRAGMA synchronous=FULL")  # a committed step survives a power cut
         self._db.execute(SCHEMA)
+        self._db.execute(SAFE_COMMITS)
 
     def close(self) -> None:
         self._db.close()
@@ -164,6 +170,19 @@ class TicketStore:
                 "UPDATE tickets SET lease_expires_at = ? WHERE id = ?",
                 (now + self._lease_seconds, claim.ticket_id),
             )
+
+    def mark_safe(self, claim: Claim, commit_sha: str) -> None:
+        """Record that one exact commit passed the patch check, and may be pushed.
+
+        A commit's SHA covers its contents and its parent, so any change needs a new check.
+        """
+        with self._owned(claim):
+            self._db.execute("INSERT OR IGNORE INTO safe_commits VALUES (?)", (commit_sha,))
+
+    def require_safe(self, commit_sha: str) -> None:
+        query = "SELECT 1 FROM safe_commits WHERE commit_sha = ?"
+        if self._db.execute(query, (commit_sha,)).fetchone() is None:
+            raise UnsafeCommit(f"{commit_sha} has not passed the patch check")
 
     def checks_passed(self, claim: Claim, work: Work) -> Claim:
         with self._owned(claim, State.READY):

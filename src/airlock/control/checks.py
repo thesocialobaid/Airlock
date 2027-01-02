@@ -9,13 +9,9 @@ Code under test shares a process with the test runner, so a patch that finds the
 test could still forge the results. The Reviewer and a person are there to catch that.
 """
 
-import argparse
 import hashlib
 import json
 import secrets
-import subprocess
-import sys
-import tempfile
 import time
 import uuid
 from collections.abc import Callable, Collection
@@ -25,12 +21,8 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 from airlock.contracts.sandbox import Job, Limits, Result
-from airlock.control._process import run
-from airlock.control.images import PYTHON_CHECKS
 from airlock.control.pytest_output import PYTEST, PlantedTest, SuiteResult, errors_only
-from airlock.control.reaper import DockerSandboxes
-from airlock.control.repo import ControlRepo, Files
-from airlock.control.sandbox import GVISOR, run_job
+from airlock.control.repo import BadPatch, ControlRepo, Files
 
 FEEDBACK_CHARS = 8_000  # the Coder pays for every token it reads
 MAX_NAMED_TESTS = 20  # more failures than this are neither bad luck nor quick to rerun
@@ -157,11 +149,8 @@ class Checker:
             return Report(Outcome.FAILED, "the patch is too big")
         try:
             commit_sha = self.repo.commit_patch(base_sha, patch, ticket_id)
-        except subprocess.CalledProcessError as error:
-            if "apply" not in error.cmd:
-                raise
-            reason = "the patch does not apply"
-            return Report(Outcome.FAILED, reason, output=error.stderr.decode(errors="replace"))
+        except BadPatch as error:
+            return Report(Outcome.FAILED, "the patch does not apply", output=str(error))
         original, patched = self.repo.files(base_sha), self.repo.files(commit_sha)
         if problem := self._too_big(patched):
             return Report(Outcome.FAILED, f"with this patch the repository is {problem}")
@@ -411,48 +400,3 @@ def _matches(path: str, patterns: tuple[str, ...]) -> bool:
 def _parents(path: str) -> list[str]:
     parts = path.split("/")
     return ["/".join(parts[:end]) for end in range(1, len(parts))]
-
-
-def main() -> int:
-    """Check a patch by hand, without a ticket."""
-    parser = argparse.ArgumentParser(prog="python -m airlock.control.checks", description=__doc__)
-    parser.add_argument("patch", type=Path, help="a patch file, as written by `git diff`")
-    parser.add_argument("--repo", type=Path, default=Path())
-    parser.add_argument("--base", default="HEAD", help="the commit the patch was made for")
-    parser.add_argument("--runtime", default=GVISOR, help="use runc only for code you trust")
-    args = parser.parse_args()
-
-    sandboxes = DockerSandboxes(f"manual-{uuid.uuid4().hex}")
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-        clone = Path(folder) / "repo.git"
-        run("git", "clone", "-q", "--bare", str(args.repo.resolve()), str(clone))
-        base_sha = run("git", "-C", str(args.repo), "rev-parse", f"{args.base}^{{commit}}")
-        checker = Checker(
-            ControlRepo(clone, remote=""),
-            Plan(PYTHON_CHECKS.tag, PYTHON_STAGES),
-            Path(folder) / "baselines",
-            lambda job: run_job(sandboxes, "1-1", job, runtime=args.runtime),
-        )
-        started = time.monotonic()
-        problem = checker.prepare(base_sha)
-        print(f"original code: {problem or 'ok'} ({time.monotonic() - started:.1f} s)")
-        report = checker.check(1, base_sha, args.patch.read_bytes())
-    for stage in report.stages:
-        print(f"{stage.name}: exit code {stage.exit_code} ({stage.seconds:.1f} s)")
-    if report.edited:
-        print(f"original versions used instead of: {', '.join(report.edited)}")
-    if report.already_failing:
-        count = len(report.already_failing)
-        print(f"not verified, because they also fail without the patch: {count}")
-    if report.flaky:
-        print(f"fails at random, with or without the patch: {', '.join(report.flaky)}")
-    if report.outcome is Outcome.PASSED and not report.tamper_checked:
-        print("not checked for forged results, because a planted test did not run")
-    print(f"\n{report.outcome.upper()}")
-    if report.outcome is not Outcome.PASSED:
-        print(report.feedback().encode("ascii", "replace").decode())
-    return 0 if report.outcome is Outcome.PASSED else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
